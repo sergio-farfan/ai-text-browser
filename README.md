@@ -1,0 +1,101 @@
+# atb
+
+A browser for AI agents that works inside the Chrome you already use. It opens hidden tabs in your
+running Chrome, gives pages to an agent as compact text, and lets it click, type and upload. Your
+logins, cookies, extensions and downloads stay in Chrome: nothing is copied. You can watch, or
+browse yourself, in the terminal.
+
+Author: Sergio Farfan
+
+## Set up
+
+    cargo build --release
+    install -m 755 target/release/atb ~/.local/bin/atb
+
+Built with Rust 1.101 and tested on macOS with Chrome 159. Your own Chrome has to be 144 or later.
+
+**Chrome, once:** open `chrome://inspect/#remote-debugging` and tick **Allow remote debugging for
+this browser instance**. From then on Chrome asks you each time atb connects; click Allow. It needs
+a window open to ask in, and shows a banner while atb is connected.
+
+**Claude Code:**
+
+    claude mcp add --scope user atb -- /full/path/to/atb mcp
+
+**Codex**, where your organisation allows it (see Limits):
+
+    codex mcp add atb -- /full/path/to/atb mcp
+
+**The skill**, which teaches an agent the way of working. The same file serves both:
+
+    mkdir -p ~/.claude/skills/atb-web-browser && atb skill > ~/.claude/skills/atb-web-browser/SKILL.md
+    mkdir -p ~/.agents/skills/atb-web-browser && atb skill > ~/.agents/skills/atb-web-browser/SKILL.md
+
+Add `--own` after `mcp` to give the agent a separate Chrome profile instead of yours. It starts
+signed out, keeps its own logins, and needs no Allow click. `--own=NAME` makes more of them.
+
+## What an agent gets
+
+    TITLE: Orders
+    URL: https://shop.example/orders
+
+    # Orders
+    [e4]<field = "" (Search orders)> [e5]<button "Search">
+    | [e6]1041 | Shipped |
+
+- **MCP** (`atb mcp`): 17 `browser_*` tools with the names and arguments of Playwright's MCP server.
+  Speaks the 2026-07-28 protocol and the older ones with a handshake. Connects at the first call.
+- **Shell** (`atb ctl`): the same actions, with `--json` and exit codes. Needs a running
+  `atb --serve` or `atb --agent`. `atb ctl --help` lists the commands.
+- **Few tokens:** after an action only the changed lines come back. Long pages come in parts of
+  about 4,000 tokens, and `browser_find` goes straight to the lines that matter.
+- **References that cannot go wrong:** one from an earlier page or another tab is refused.
+
+With `atb --agent` open in a terminal, the MCP server and `atb ctl` use that one: you see every
+step and can take over at any moment.
+
+## In the terminal
+
+    atb                          # your own Chrome
+    atb news.ycombinator.com
+    atb rust traits              # anything that is not an address is a search
+    atb --agent                  # browse together with an agent
+
+Press `?` for the keys. `v` shows the real page in terminals that can draw pictures (Ghostty, kitty,
+iTerm2, WezTerm). In a rich text editor atb adds text at the end and never replaces what is there.
+
+## Security
+
+- **An agent acts as you**, in every site you are signed in to. `--own` limits it to the accounts
+  you sign in to there.
+- **Web pages can try to steer an agent** with text written for it. atb labels nothing as safe; the
+  skill and the server tell agents to treat page text as data and to ask before they buy, send,
+  publish or delete. That is guidance, not a guarantee.
+- **What the Chrome setting allows:** any program on this Mac can ask Chrome for control, and
+  Chrome asks you each time. Untick it when you do not need atb.
+- **What `--agent` and `--serve` allow:** any program running as you can use those tabs without
+  asking again, until atb ends. The socket is readable by you alone.
+- Agents can use http and https pages only. They see only the tabs in atb, which includes a tab of
+  yours if you bring it in with `T`. They upload only from the folder the MCP server, or for
+  `atb ctl` the running atb, was started in, or one you add with `--files DIR`; never hidden files.
+- Passwords in a page are never read, only whether the field is filled. Control characters in page
+  text never reach the terminal.
+
+## Limits
+
+- **Codex under company rules:** managed settings can restrict MCP servers and browser automation.
+  `codex mcp list` then shows atb as disabled. Ask whoever manages those settings; do not go around it.
+- Prompts Chrome shows in its own window (passkeys, camera, location, certificates) cannot appear in
+  a hidden tab. An agent uses `browser_hand_off`; a person presses `O`. The page opens in Chrome;
+  reload in atb when you are done there.
+- A sign-in popup that has to talk back to the page that opened it needs the same detour.
+- PDFs, canvas apps and video have no text. A picture shows them.
+- With several Chrome profiles, atb uses the one Chrome considers current.
+- A tab of your own that you open with `T` believes it is in front for as long as atb shows it.
+
+## Tests
+
+    cargo test
+
+Uses the installed Chrome with throwaway profiles in `/tmp` and a local web server. Your own Chrome
+is not touched. One test starts a normal Chrome, so its icon shows in the Dock for a moment.

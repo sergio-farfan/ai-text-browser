@@ -24,7 +24,9 @@ fn home() -> PathBuf {
 }
 
 pub fn state_dir() -> PathBuf {
-    std::env::var_os("ATB_STATE").map(PathBuf::from).unwrap_or_else(|| home().join(".local/state/atb"))
+    let dir = std::env::var_os("ATB_STATE").map(PathBuf::from).unwrap_or_else(|| home().join(".local/state/atb"));
+    // The shared connection runs in another folder, where a relative one would be another place.
+    std::path::absolute(&dir).unwrap_or(dir)
 }
 
 pub fn default_dir() -> PathBuf {

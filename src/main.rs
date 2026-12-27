@@ -7,6 +7,7 @@ mod chrome;
 mod ctl;
 mod doc;
 mod gfx;
+mod hub;
 mod keys;
 mod mcp;
 mod page;
@@ -17,9 +18,10 @@ use std::io::stdout;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::process::ExitCode;
+use std::rc::Rc;
 use std::time::Duration;
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Result, anyhow, bail};
 use clap::{Args, Parser};
 use crossterm::event::{DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, EventStream};
 use crossterm::terminal::{Clear, ClearType};
@@ -32,6 +34,7 @@ use tokio::task::JoinHandle;
 
 use agent::{Answer, Request};
 use app::{App, Setup};
+use hub::Who;
 
 const SKILL: &str = include_str!("../skills/atb-web-browser/SKILL.md");
 
@@ -61,9 +64,14 @@ struct Browser {
     version,
     after_help = "\
 For agents:
-  atb mcp          MCP server for Claude Code, Codex and others
+  atb mcp          MCP server for Claude Code, Codex and others; each session has its own tabs
   atb ctl --help   the same from a shell, with a running atb --agent or atb --serve
-  atb skill        prints the skill that teaches an agent to use atb"
+  atb skill        prints the skill that teaches an agent to use atb
+
+For you:
+  atb status       who is connected to Chrome through atb
+  atb watch [N]    look at the tabs of an agent, and take over when you want
+  atb stop         ends every connection; Chrome asks again next time"
 )]
 struct Cli {
     /// An address, or words to search for
@@ -128,6 +136,13 @@ fn main() -> ExitCode {
                 print!("{SKILL}");
                 Ok(())
             }
+            "hub" => match rest.first().map(|s| serde_json::from_str(s)) {
+                Some(Ok(spec)) => hub::serve(spec, Box::pin(signals())).await,
+                _ => Err(anyhow!("atb starts this by itself")),
+            },
+            "status" => status().await,
+            "stop" => stop().await,
+            "watch" => watch(rest.first().map(String::as_str)).await,
             "mcp" => serve_mcp(McpCli::parse_from(["atb mcp"].into_iter().chain(rest.iter().map(String::as_str))).browser).await,
             _ => browse(Cli::parse()).await,
         }
@@ -150,29 +165,20 @@ fn main() -> ExitCode {
 struct Link {
     cdp: cdp::Cdp,
     events: UnboundedReceiver<cdp::Event>,
-    first: std::rc::Rc<page::Page>,
-    own: Option<chrome::Own>,
+    first: Rc<page::Page>,
 }
 
-async fn connect(b: Browser) -> Result<Link> {
-    let mut own = None;
-    let endpoint = if let Some(name) = &b.own {
-        let (url, child) = chrome::launch(name, b.headless).await?;
-        own = child;
-        url
-    } else {
-        let dir = b.chrome_dir.clone().unwrap_or_else(chrome::default_dir);
-        let Some(url) = chrome::live_endpoint(&dir).await else { bail!("{}", chrome::HOW_TO_ENABLE) };
-        url
-    };
+fn spec(b: &Browser) -> Result<hub::Spec> {
+    // The shared connection runs in another folder.
+    let dir = b.chrome_dir.as_ref().map(std::path::absolute).transpose()?;
+    Ok(hub::Spec { own: b.own.clone(), headless: b.headless, dir })
+}
+
+async fn connect(b: Browser, who: Who) -> Result<Link> {
     let (tx, events) = mpsc::unbounded_channel();
-    let cdp = match tokio::time::timeout(Duration::from_secs(300), cdp::Cdp::connect(&endpoint, tx)).await {
-        Ok(r) => r.context("Chrome did not allow the connection. Have a Chrome window open, try again, and click Allow")?,
-        Err(_) => bail!("nobody clicked Allow in Chrome within five minutes"),
-    };
-    cdp.send("", "Browser.setDownloadBehavior", json!({ "behavior": "default", "eventsEnabled": true }));
+    let cdp = hub::join(&spec(&b)?, who, tx).await?;
     let first = page::Page::create(&cdp).await?;
-    Ok(Link { cdp, events, first, own })
+    Ok(Link { cdp, events, first })
 }
 
 fn folders(b: &Browser) -> Vec<PathBuf> {
@@ -222,17 +228,13 @@ async fn run(
     Ok(())
 }
 
-/// Closes what atb opened. Chrome gets the word first, so it also happens when the caller, such
-/// as an agent that ends its MCP servers, leaves only a moment for it.
-async fn finish(app: App, cdp: &cdp::Cdp, mut own: Option<chrome::Own>) {
+/// Closes the tabs. The shared connection does so too when a client is gone, which covers one that
+/// was killed.
+async fn finish(app: App, cdp: &cdp::Cdp) {
     for t in &app.tabs {
         t.page.close();
     }
-    if let Some(o) = &mut own {
-        o.closing = true;
-    }
-    let last = if own.is_some() { "Browser.close" } else { "Browser.getVersion" };
-    let _ = cdp.call_for("", last, json!({}), 2).await;
+    let _ = cdp.call_for("", "Browser.getVersion", json!({}), 2).await;
 }
 
 async fn browse(cli: Cli) -> Result<()> {
@@ -243,15 +245,17 @@ async fn browse(cli: Cli) -> Result<()> {
         eprintln!("Connecting. If Chrome asks to allow remote debugging, click Allow.");
     }
     let mut stop: Stop = Box::pin(signals());
-    let Link { cdp, mut events, first, own } = tokio::select! {
-        l = connect(cli.browser.clone()) => l?,
+    let who = Who::new(!cli.serve, if cli.serve { "atb ctl" } else { "you, in a terminal" });
+    let Link { cdp, mut events, first } = tokio::select! {
+        l = connect(cli.browser.clone(), who) => l?,
         () = &mut stop => return Ok(()),
     };
 
     let (ctl_tx, mut requests) = mpsc::unbounded_channel();
     let _listening = if agents { Some(ctl::listen(ctl_tx.clone()).await?) } else { None };
     let (tx, mut msgs) = mpsc::unbounded_channel();
-    let setup = Setup { search: cli.browser.search.clone(), folders: folders(&cli.browser), tui: !cli.serve, agent: agents };
+    let setup =
+        Setup { search: cli.browser.search.clone(), folders: folders(&cli.browser), tui: !cli.serve, agent: agents, watch: None };
     let mut app = App::new(cdp.clone(), tx, first, setup);
     let mut screen = None;
     if cli.serve {
@@ -266,7 +270,7 @@ async fn browse(cli: Cli) -> Result<()> {
     }
     let ran = run(&mut app, &mut events, &mut msgs, &mut requests, screen, &mut stop).await;
     let why = app.quit.take().unwrap_or_default();
-    finish(app, &cdp, own).await;
+    finish(app, &cdp).await;
     ran?;
     if why.is_empty() { Ok(()) } else { bail!("{why}") }
 }
@@ -276,7 +280,7 @@ const ALLOW: Duration = Duration::from_secs(45);
 
 async fn serve_mcp(b: Browser) -> Result<()> {
     let (tx, mut requests) = mpsc::unbounded_channel::<Request>();
-    let server = mcp::Server { requests: tx, folders: folders(&b), browser: Default::default() };
+    let server = mcp::Server { requests: tx };
     let service = server.serve(rmcp::transport::stdio()).await.map_err(|e| anyhow!("{e}"))?;
     let mut stop: Stop = Box::pin(async move {
         tokio::select! { () = signals() => {}, _ = service.waiting() => {} }
@@ -288,20 +292,15 @@ async fn serve_mcp(b: Browser) -> Result<()> {
             () = &mut stop => return Ok(()),
         };
         let Some(r) = r else { return Ok(()) };
-        // With an atb open to agents, use that one: the person can watch, and Chrome need not ask.
-        if dialing.is_none() && ctl::is_open().await {
-            tokio::task::spawn_local(async move {
-                let _ = r.reply.send(ctl::ask(&r.ask).await.unwrap_or_else(|e| Answer::error(&e)));
-            });
-            continue;
-        }
-        let dial = dialing.get_or_insert_with(|| tokio::task::spawn_local(connect(b.clone())));
+        let dial = dialing.get_or_insert_with(|| {
+            // Not a person, so this session never sees the tabs of another one.
+            let who = Who::new(false, r.from.as_deref().unwrap_or("an agent"));
+            tokio::task::spawn_local(connect(b.clone(), who))
+        });
         let linked = tokio::select! {
             l = tokio::time::timeout_at((r.since + ALLOW).into(), &mut *dial) => l,
             () = &mut stop => {
-                // Waited for, so that a Chrome that is still starting is stopped too.
                 dial.abort();
-                let _ = dial.await;
                 return Ok(());
             }
         };
@@ -313,7 +312,7 @@ async fn serve_mcp(b: Browser) -> Result<()> {
             continue;
         };
         dialing = None;
-        let Link { cdp, mut events, first, own } = match linked.map_err(anyhow::Error::from).and_then(|l| l) {
+        let Link { cdp, mut events, first } = match linked.map_err(anyhow::Error::from).and_then(|l| l) {
             Ok(l) => l,
             Err(e) => {
                 let _ = r.reply.send(Answer::error(&e.context("not connected to Chrome")));
@@ -321,14 +320,101 @@ async fn serve_mcp(b: Browser) -> Result<()> {
             }
         };
         let (tx, mut msgs) = mpsc::unbounded_channel();
-        let setup = Setup { search: b.search.clone(), folders: folders(&b), tui: false, agent: true };
+        let setup = Setup { search: b.search.clone(), folders: folders(&b), tui: false, agent: true, watch: None };
         let mut app = App::new(cdp.clone(), tx, first, setup);
         app.on_ctl(r);
         run(&mut app, &mut events, &mut msgs, &mut requests, None, &mut stop).await?;
         let stopped = app.quit.is_none();
-        finish(app, &cdp, own).await;
+        finish(app, &cdp).await;
         if stopped {
             return Ok(());
         }
     }
+}
+
+/// A name for one connection, such as "chrome" or "own-work", in words.
+fn which(name: &str) -> String {
+    match name.strip_prefix("own-") {
+        Some(p) => format!("atb's own Chrome profile \"{p}\""),
+        None if name == "chrome" => "your Chrome".into(),
+        None => "another Chrome".into(),
+    }
+}
+
+fn silent(names: &[String]) -> Result<()> {
+    if names.is_empty() {
+        return Ok(());
+    }
+    bail!("no answer from the connection to {}", names.iter().map(|n| which(n)).collect::<Vec<_>>().join(" and "))
+}
+
+/// The number of a session, with the name of its Chrome when there is more than one.
+fn number(all: &hub::Everyone, name: &str, id: u64) -> String {
+    if all.replies.len() > 1 { format!("{name}:{id}") } else { id.to_string() }
+}
+
+async fn status() -> Result<()> {
+    let all = hub::status().await;
+    if all.replies.is_empty() && all.silent.is_empty() {
+        println!("atb is not connected to Chrome.");
+    }
+    for (name, r) in &all.replies {
+        println!("{}: {}", which(name), if r.connected { "connected" } else { "waiting for you to click Allow" });
+        for s in &r.sessions {
+            let tabs = if s.who.person {
+                String::new()
+            } else {
+                format!("  {} tab{}", s.tabs.len(), if s.tabs.len() == 1 { "" } else { "s" })
+            };
+            println!("  {:>3}  {}  {}{tabs}", number(&all, name, s.id), s.who.name, s.who.place);
+        }
+    }
+    silent(&all.silent)
+}
+
+async fn stop() -> Result<()> {
+    let all = hub::stop().await;
+    let none = all.replies.is_empty() && all.silent.is_empty();
+    println!(
+        "{}",
+        if none { "atb was not connected to Chrome." } else { "Stopped. Chrome asks again the next time atb connects." }
+    );
+    silent(&all.silent)
+}
+
+/// Shows the tabs of one agent in this terminal, and follows it from tab to tab.
+async fn watch(wanted: Option<&str>) -> Result<()> {
+    let all = hub::status().await;
+    let sessions = all.replies.iter().flat_map(|(name, r)| r.sessions.iter().map(move |s| (name, s)));
+    let agents: Vec<_> = sessions.filter(|(_, s)| !s.who.person).collect();
+    let is = |name: &str, id: u64, w: &str| w == format!("{name}:{id}") || w == id.to_string();
+    let fits: Vec<_> = agents.iter().filter(|(name, s)| wanted.is_none_or(|w| is(name, s.id, w))).collect();
+    let (name, session) = match fits[..] {
+        [one] => one,
+        [] if agents.is_empty() => bail!("no agent is using atb now"),
+        [] => bail!("there is no agent {}; see atb status", wanted.unwrap_or_default()),
+        _ => {
+            status().await?;
+            bail!("several agents are using atb; choose one: atb watch NUMBER");
+        }
+    };
+    let front = session.front.as_ref().or(session.tabs.first()).ok_or_else(|| anyhow!("that agent has no tab open yet"))?;
+    let (tx, mut events) = mpsc::unbounded_channel();
+    let cdp = hub::join_named(name, Who::new(true, "you, watching"), tx).await?;
+    let first = page::Page::attach(&cdp, front, false).await?;
+    let (tx, mut msgs) = mpsc::unbounded_channel();
+    let setup = Setup { search: url::SEARCH.into(), folders: Vec::new(), tui: true, agent: false, watch: Some(session.id) };
+    let mut app = App::new(cdp.clone(), tx, first, setup);
+    let (screen, pictures) = Screen::enter()?;
+    app.can_draw = pictures;
+    let (_keep, mut requests) = mpsc::unbounded_channel();
+    let mut stop: Stop = Box::pin(signals());
+    let ran = run(&mut app, &mut events, &mut msgs, &mut requests, Some(screen), &mut stop).await;
+    let why = app.quit.take().unwrap_or_default();
+    finish(app, &cdp).await;
+    ran?;
+    if !why.is_empty() {
+        eprintln!("{why}");
+    }
+    Ok(())
 }

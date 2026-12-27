@@ -1,6 +1,6 @@
 //! `atb ctl`: the agent commands from a shell, over a socket only this user can open.
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
@@ -56,6 +56,15 @@ impl Drop for Listening {
     }
 }
 
+/// A socket that is private from the moment it exists; setting its mode afterwards leaves a gap.
+pub fn bind_private(path: &Path) -> Result<UnixListener> {
+    // SAFETY: umask only sets a process-wide number, and nothing else creates files meanwhile.
+    let before = unsafe { libc::umask(0o177) };
+    let listener = UnixListener::bind(path);
+    unsafe { libc::umask(before) };
+    listener.with_context(|| format!("cannot listen on {}", path.display()))
+}
+
 pub async fn listen(tx: mpsc::UnboundedSender<Request>) -> Result<Listening> {
     private_dir(&state_dir())?;
     let path = socket();
@@ -63,12 +72,7 @@ pub async fn listen(tx: mpsc::UnboundedSender<Request>) -> Result<Listening> {
         bail!("another atb is already open to agents; close it or start this one without --agent");
     }
     let _ = fs::remove_file(&path);
-    // Private from the moment it exists; setting the mode afterwards would leave a gap.
-    // SAFETY: umask only sets a process-wide number, and nothing else creates files meanwhile.
-    let before = unsafe { libc::umask(0o177) };
-    let listener = UnixListener::bind(&path);
-    unsafe { libc::umask(before) };
-    let listener = listener.with_context(|| format!("cannot listen on {}", path.display()))?;
+    let listener = bind_private(&path)?;
     tokio::task::spawn_local(async move {
         while let Ok((stream, _)) = listener.accept().await {
             let tx = tx.clone();
@@ -87,7 +91,7 @@ async fn serve(stream: UnixStream, tx: mpsc::UnboundedSender<Request>) -> Result
     let a = match serde_json::from_str::<Ask>(&line) {
         Ok(ask) => {
             let (reply, answer) = oneshot::channel();
-            tx.send(Request { ask, reply, since: Instant::now() })?;
+            tx.send(Request { ask, reply, since: Instant::now(), from: None })?;
             answer.await?
         }
         Err(e) => Answer::error(&anyhow!("unknown request: {e}")),
@@ -196,7 +200,7 @@ pub async fn run(mut args: Vec<String>) -> ExitCode {
     // Each command is its own process, so which atb the references came from is kept in a file.
     let known = state_dir().join("agent.last");
     let browser = fs::read_to_string(&known).ok().and_then(|t| t.trim().parse().ok());
-    let request = Ask { act, client: 0, folders: None, browser };
+    let request = Ask { act, browser };
     let mut a = match ask(&request).await {
         Ok(a) => a,
         Err(e) => return fail(1, format!("{e:#}")),

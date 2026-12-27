@@ -37,6 +37,8 @@ pub enum Msg {
     Say(String),
     /// An agent answered the page's file dialog.
     FileGiven,
+    /// A new tab is here, or will not come.
+    Landed,
     ShowTab(usize, oneshot::Sender<Result<()>>),
     CloseTab(Option<usize>, oneshot::Sender<Result<()>>),
     ListTabs(oneshot::Sender<Result<Tabs>>),
@@ -125,6 +127,8 @@ pub struct Setup {
     pub folders: Vec<PathBuf>,
     pub tui: bool,
     pub agent: bool,
+    /// The agent whose tabs a person looks at, instead of having their own.
+    pub watch: Option<u64>,
 }
 
 pub struct App {
@@ -143,6 +147,9 @@ pub struct App {
     pub quit: Option<String>,
     pub redraw: bool,
     tui: bool,
+    pub watch: Option<u64>,
+    /// When the last tab of the watched agent went.
+    ended: Option<Instant>,
     search: String,
     downloads: HashMap<String, String>,
     /// Events for a tab whose setup has not finished.
@@ -180,7 +187,7 @@ macro_rules! on_page {
 
 impl App {
     pub fn new(cdp: Cdp, tx: mpsc::UnboundedSender<Msg>, first: Rc<Page>, setup: Setup) -> App {
-        let Setup { search, folders, tui, agent } = setup;
+        let Setup { search, folders, tui, agent, watch } = setup;
         let shared = Rc::new(Shared::new(first.clone(), folders));
         let mut app = App {
             cdp,
@@ -198,6 +205,8 @@ impl App {
             quit: None,
             redraw: true,
             tui,
+            watch,
+            ended: None,
             search,
             downloads: HashMap::new(),
             early: VecDeque::new(),
@@ -235,6 +244,9 @@ impl App {
             read_at: Instant::now(),
             cost: Duration::ZERO,
         });
+        if self.ended.take().is_some() {
+            self.tabs.remove(0);
+        }
         self.show(self.tabs.len() - 1);
         for ev in std::mem::take(&mut self.early) {
             self.on_cdp(ev);
@@ -245,6 +257,10 @@ impl App {
         self.cur = i.min(self.tabs.len() - 1);
         *self.shared.current.borrow_mut() = self.tab().page.clone();
         self.tab_mut().dirty = true;
+        if self.tab().page.ours {
+            // For a person who watches this agent.
+            self.cdp.send("", "Hub.front", json!({ "targetId": self.tab().page.target }));
+        }
         match self.mode {
             Mode::Dialog => self.resume(),
             // These act on the tab in front, which is now another one.
@@ -297,10 +313,13 @@ impl App {
     /// Opens a tab in the background of whatever is happening, then goes to the address.
     pub fn open(&self, to: Option<String>) {
         let (cdp, tx) = (self.cdp.clone(), self.tx.clone());
+        self.shared.opening.set(self.shared.opening.get() + 1);
         tokio::task::spawn_local(async move {
             let made = async {
-                let page = Page::create(&cdp).await?;
-                let _ = tx.send(Msg::Tab(page.clone()));
+                let page = Page::create(&cdp).await;
+                let page = page.inspect(|p| drop(tx.send(Msg::Tab(p.clone()))));
+                let _ = tx.send(Msg::Landed);
+                let page = page?;
                 if let Some(u) = to { page.go(&u).await } else { Ok(()) }
             };
             if let Err(e) = made.await {
@@ -315,12 +334,22 @@ impl App {
     }
 
     fn close(&mut self, i: usize) {
+        if self.watch.is_some() && self.tabs.len() == 1 {
+            self.quit = Some(String::new());
+            return;
+        }
         self.tabs[i].page.close();
         self.after_close(i);
     }
 
     fn after_close(&mut self, i: usize) {
-        self.tabs.remove(i);
+        if self.watch.is_some() && self.tabs.len() == 1 {
+            // The agent may have moved to another tab, which is then on its way here.
+            self.ended.get_or_insert_with(Instant::now);
+            return;
+        }
+        let gone = self.tabs.remove(i);
+        self.shared.forget(&gone.page.target);
         if self.tabs.is_empty() {
             self.quit = Some(String::new());
         } else if i == self.cur {
@@ -336,7 +365,17 @@ impl App {
     pub fn on_cdp(&mut self, ev: Event) {
         let text = |k: &str| clean_line(ev.params[k].as_str().unwrap_or_default());
         match ev.method.as_str() {
-            "" => self.quit = Some("Chrome closed, or ended the connection.".into()),
+            "" => self.quit = Some("Chrome closed, or the connection was stopped.".into()),
+            "Hub.front" => {
+                let target = text("targetId");
+                if self.watch.is_none() || self.watch != ev.params["session"].as_u64() {
+                    return;
+                }
+                match self.tabs.iter().position(|t| t.page.target == target) {
+                    Some(i) => self.show(i),
+                    None => self.bring_in(target),
+                }
+            }
             "Browser.downloadWillBegin" => {
                 let line = format!("Downloading {}", text("suggestedFilename"));
                 self.shared.note(line.clone());
@@ -369,6 +408,17 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Shows a tab that atb did not open itself.
+    fn bring_in(&self, target: String) {
+        let (cdp, tx) = (self.cdp.clone(), self.tx.clone());
+        tokio::task::spawn_local(async move {
+            let _ = tx.send(match Page::attach(&cdp, &target, false).await {
+                Ok(p) => Msg::Tab(p),
+                Err(e) => Msg::Say(format!("{e:#}")),
+            });
+        });
     }
 
     fn on_page_event(&mut self, i: usize, ev: &Event) {
@@ -414,6 +464,7 @@ impl App {
         let find = |tabs: &[Tab], target: &str| tabs.iter().position(|t| t.page.target == target);
         match m {
             Msg::Tab(p) => self.add(p),
+            Msg::Landed => self.shared.opening.set(self.shared.opening.get().saturating_sub(1)),
             Msg::Say(s) => self.say(clean_line(&s)),
             Msg::ShowTab(n, reply) => {
                 let _ = reply.send(self.tab_number(n).map(|i| self.show(i)));
@@ -509,7 +560,7 @@ impl App {
                 }
                 for (id, name) in chrome {
                     if !self.tabs.iter().any(|t| t.page.target == id) {
-                        rows.push((format!("Chrome  {}", clean_line(&name)), false));
+                        rows.push((clean_line(&name), false));
                         picks.push(Choice::Chrome(id));
                     }
                 }
@@ -523,6 +574,12 @@ impl App {
 
     pub fn on_tick(&mut self) {
         if !self.tui {
+            return;
+        }
+        if let Some(t) = self.ended {
+            if t.elapsed() > Duration::from_secs(3) {
+                self.quit = Some("That agent's session ended.".into());
+            }
             return;
         }
         let pixels = self.pixels;
@@ -814,15 +871,7 @@ impl App {
                         self.show(i);
                     }
                 }
-                Some(Choice::Chrome(id)) => {
-                    let (cdp, tx, id) = (self.cdp.clone(), self.tx.clone(), id.clone());
-                    tokio::task::spawn_local(async move {
-                        let _ = tx.send(match Page::attach(&cdp, &id, false).await {
-                            Ok(p) => Msg::Tab(p),
-                            Err(e) => Msg::Say(format!("{e:#}")),
-                        });
-                    });
-                }
+                Some(Choice::Chrome(id)) => self.bring_in(id.clone()),
                 None => {}
             },
         }
@@ -989,6 +1038,8 @@ impl App {
             KeyCode::Char(']') => self.show((self.cur + 1) % self.tabs.len()),
             KeyCode::Char(c @ '1'..='9') if (c as usize - '1' as usize) < self.tabs.len() => self.show(c as usize - '1' as usize),
             KeyCode::Char('T') => {
+                // What is brought in here can be used through atb ctl, and other sessions are private.
+                let shared = self.agent;
                 let (cdp, tx) = (self.cdp.clone(), self.tx.clone());
                 tokio::task::spawn_local(async move {
                     let _ = tx.send(match cdp.call("", "Target.getTargets", json!({})).await {
@@ -998,14 +1049,15 @@ impl App {
                                 .into_iter()
                                 .flatten()
                                 .filter(|t| {
-                                    t["type"] == "page" && !t["url"].as_str().unwrap_or_default().starts_with("devtools:")
+                                    t["type"] == "page"
+                                        && !t["url"].as_str().unwrap_or_default().starts_with("devtools:")
+                                        && !(shared && t["atbSession"].is_string())
                                 })
                                 .map(|t| {
                                     let s = |k: &str| t[k].as_str().unwrap_or_default();
-                                    (
-                                        s("targetId").into(),
-                                        if s("title").is_empty() { s("url").into() } else { s("title").into() },
-                                    )
+                                    let title = if s("title").is_empty() { s("url") } else { s("title") };
+                                    let whose = if s("atbSession").is_empty() { "Chrome" } else { s("atbSession") };
+                                    (s("targetId").into(), format!("{whose} · {title}"))
                                 })
                                 .collect(),
                         ),

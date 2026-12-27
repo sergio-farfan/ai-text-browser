@@ -1,7 +1,6 @@
 //! The browser as an MCP server on stdin and stdout, for Claude Code, Codex and other agents.
 //! Tool names and arguments follow Playwright's MCP server, which models already know how to use.
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Instant;
 
 use rmcp::model::{
@@ -15,7 +14,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::agent::{Act, Answer, Ask, Field, Request, this_browser};
+use crate::agent::{Act, Answer, Ask, Field, Request};
 
 /// Codex decides with the first 512 characters, so those stand on their own.
 pub const INSTRUCTIONS: &str = "\
@@ -29,9 +28,6 @@ If Chrome is not connected, the error says what the person has to do; tell them,
 
 pub struct Server {
     pub requests: mpsc::UnboundedSender<Request>,
-    pub folders: Vec<PathBuf>,
-    /// The atb that answered last: this process, or one a person has open.
-    pub browser: Mutex<Option<u64>>,
 }
 
 #[derive(Clone, Copy)]
@@ -300,17 +296,20 @@ impl ServerHandler for Server {
         tools().into_iter().find(|t| t.name == name)
     }
 
-    async fn call_tool(&self, call: CallToolRequestParams, _: RequestContext<RoleServer>) -> Result<CallToolResponse, ErrorData> {
+    async fn call_tool(
+        &self,
+        call: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
         let failed = |why: String| CallToolResult::error(vec![ContentBlock::text(why)]);
         let act = match act(&call.name, call.arguments.unwrap_or_default()) {
             Ok(a) => a,
             Err(why) => return Ok(failed(why).into()),
         };
         let (reply, answer) = oneshot::channel();
-        let browser = *self.browser.lock().unwrap_or_else(|e| e.into_inner());
-        let shows_page = act.shows_page();
-        let ask = Ask { act, client: this_browser(), folders: Some(self.folders.clone()), browser };
-        let sent = self.requests.send(Request { ask, reply, since: Instant::now() });
+        let info = context.meta.client_info().or_else(|| context.peer.peer_info().map(|p| p.client_info.clone()));
+        let from = info.map(|i| i.title.unwrap_or(i.name));
+        let sent = self.requests.send(Request { ask: Ask { act, browser: None }, reply, since: Instant::now(), from });
         let a = match answer.await {
             Ok(a) if sent.is_ok() => a,
             _ => Answer::error(&anyhow::anyhow!("the browser stopped; try again")),
@@ -318,11 +317,6 @@ impl ServerHandler for Server {
         if !a.ok {
             return Ok(failed(a.error).into());
         }
-        let mut browser = self.browser.lock().unwrap_or_else(|e| e.into_inner());
-        if shows_page || browser.is_none() {
-            *browser = a.browser;
-        }
-        drop(browser);
         let mut content = Vec::new();
         let text = a.render();
         if !a.image.is_empty() {

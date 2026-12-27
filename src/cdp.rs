@@ -1,14 +1,14 @@
-//! Chrome DevTools Protocol client over one WebSocket.
+//! Chrome DevTools Protocol client.
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
-use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::UnixStream;
 use tokio::sync::{mpsc, oneshot};
-use tokio_tungstenite::tungstenite::{Message, protocol::WebSocketConfig};
 
 pub struct Event {
     pub session: String,
@@ -19,7 +19,7 @@ pub struct Event {
 type Reply = oneshot::Sender<Result<Value>>;
 
 struct Inner {
-    tx: mpsc::UnboundedSender<Message>,
+    tx: mpsc::UnboundedSender<String>,
     pending: RefCell<HashMap<u64, Reply>>,
     next: Cell<u64>,
 }
@@ -27,56 +27,25 @@ struct Inner {
 #[derive(Clone)]
 pub struct Cdp(Rc<Inner>);
 
-/// JavaScript strings may hold half of a surrogate pair. Chrome passes it on as an escape that is
-/// not valid JSON, and without this one such character would lose the whole message.
-fn mend(json: &str) -> String {
-    let b = json.as_bytes();
-    let unit = |i: usize| {
-        let hex = b.get(i..i + 6).filter(|h| h.starts_with(b"\\u"))?;
-        u16::from_str_radix(std::str::from_utf8(&hex[2..]).ok()?, 16).ok()
-    };
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        let n = match unit(i) {
-            Some(0xd800..=0xdbff) if matches!(unit(i + 6), Some(0xdc00..=0xdfff)) => 12,
-            Some(0xd800..=0xdfff) => {
-                out.extend_from_slice(b"\\ufffd");
-                i += 6;
-                continue;
-            }
-            Some(_) => 6,
-            None if b[i] == b'\\' => 2.min(b.len() - i),
-            None => 1,
-        };
-        out.extend_from_slice(&b[i..i + n]);
-        i += n;
-    }
-    String::from_utf8(out).unwrap_or_default()
-}
-
 impl Cdp {
-    /// Must run inside a `LocalSet`. An event with an empty method means the connection closed.
-    pub async fn connect(url: &str, events: mpsc::UnboundedSender<Event>) -> Result<Cdp> {
-        // Full-page screenshots pass the default 16 MiB frame limit.
-        let config = WebSocketConfig::default().max_message_size(None).max_frame_size(None);
-        let (ws, _) = tokio_tungstenite::connect_async_with_config(url, Some(config), true).await?;
-        let (mut sink, mut stream) = ws.split();
-        let (tx, mut rx) = mpsc::unbounded_channel::<Message>();
+    /// Speaks through the shared connection. Must run inside a `LocalSet`. An event with an empty
+    /// method means the connection ended.
+    pub fn over(stream: BufReader<UnixStream>, events: mpsc::UnboundedSender<Event>) -> Cdp {
+        let (reader, mut writer) = tokio::io::split(stream);
+        let mut lines = BufReader::new(reader).lines();
+        let (tx, mut rx) = mpsc::unbounded_channel::<String>();
         let inner = Rc::new(Inner { tx, pending: RefCell::default(), next: Cell::new(0) });
         tokio::task::spawn_local(async move {
             while let Some(m) = rx.recv().await {
-                if sink.send(m).await.is_err() {
+                if writer.write_all((m + "\n").as_bytes()).await.is_err() {
                     break;
                 }
             }
         });
         let weak = Rc::downgrade(&inner);
         tokio::task::spawn_local(async move {
-            while let Some(Ok(m)) = stream.next().await {
-                let Message::Text(t) = m else { continue };
-                let parsed = serde_json::from_str::<Value>(&t).or_else(|_| serde_json::from_str(&mend(&t)));
-                let Ok(mut v) = parsed else { continue };
+            while let Ok(Some(t)) = lines.next_line().await {
+                let Ok(mut v) = serde_json::from_str::<Value>(&t) else { continue };
                 let Some(inner) = weak.upgrade() else { break };
                 if let Some(id) = v["id"].as_u64() {
                     let Some(reply) = inner.pending.borrow_mut().remove(&id) else { continue };
@@ -97,7 +66,7 @@ impl Cdp {
             }
             let _ = events.send(Event { session: String::new(), method: String::new(), params: Value::Null });
         });
-        Ok(Cdp(inner))
+        Cdp(inner)
     }
 
     /// Queues a command without waiting, for replies nobody needs.
@@ -115,7 +84,7 @@ impl Cdp {
         if !session.is_empty() {
             m["sessionId"] = session.into();
         }
-        let _ = self.0.tx.send(Message::text(m.to_string()));
+        let _ = self.0.tx.send(m.to_string());
         id
     }
 
@@ -133,26 +102,6 @@ impl Cdp {
                 self.0.pending.borrow_mut().remove(&id);
                 bail!("Chrome did not answer {method} within {secs} s")
             }
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::mend;
-
-    #[test]
-    fn half_characters() {
-        // (JSON as Chrome sends it, the string it should mean)
-        for (json, want) in [
-            (r#""a\ud83d b""#, "a\u{fffd} b"),
-            (r#""a\udc4d""#, "a\u{fffd}"),
-            (r#""\ud83d\ud83d\udc4d""#, "\u{fffd}\u{1f44d}"),
-            (r#""\ud83d\udc4d ok""#, "\u{1f44d} ok"),
-            (r#""back\\ud83d slash""#, "back\\ud83d slash"),
-            (r#""caf\u00e9 日本""#, "café 日本"),
-        ] {
-            assert_eq!(serde_json::from_str::<String>(&mend(json)).unwrap(), want, "{json}");
         }
     }
 }

@@ -4,7 +4,7 @@ description: Browse the web in the person's own Chrome, with their logins, throu
 license: Proprietary
 metadata:
   author: Sergio Farfan
-  version: "0.1.0"
+  version: "0.2.0"
 ---
 
 # Browse with atb
@@ -15,6 +15,7 @@ numbered references. Nothing is copied out of Chrome.
 ## Which way in
 
 - **MCP:** the `browser_*` tools of the `atb` server. Prefer this. It connects at the first call.
+  Your tabs are your own: other sessions cannot see them, and they close when you end.
 - **Shell:** `atb ctl COMMAND`, when an `atb --serve` or `atb --agent` is already running.
   `atb ctl --help` lists the commands; `--json` before the command gives JSON.
 
@@ -55,6 +56,9 @@ you expect, then act on the reference it shows. Links with addresses: `urls: tru
 | A passkey, captcha, camera or location prompt | `browser_hand_off` with what to do, tell the person, wait for them, then `browser_reload` |
 | "Chrome is asking the person to allow" | Tell the person to click Allow in Chrome, then repeat the call |
 | "Chrome is not accepting connections" | Give the person the steps from the error |
+
+The person can follow along and take over with `atb watch` in a terminal. Suggest it when they want
+to see what you do. If something on the page changed that you did not do, it may have been them.
 
 ## Rules
 

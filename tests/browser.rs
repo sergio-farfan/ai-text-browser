@@ -146,7 +146,8 @@ impl Site {
 
 // ---- atb and Chrome
 
-struct Dir(PathBuf);
+/// A folder for one test, removed with its owner; a shared one belongs to another part of the test.
+struct Dir(PathBuf, bool);
 
 impl Dir {
     fn new() -> Dir {
@@ -160,12 +161,20 @@ impl Dir {
             fs::create_dir_all(d.join(profile)).unwrap();
             fs::write(d.join(profile).join("Preferences"), prefs.to_string()).unwrap();
         }
-        Dir(d)
+        Dir(d, true)
+    }
+
+    fn shared(&self) -> Dir {
+        Dir(self.0.clone(), false)
     }
 }
 
 impl Drop for Dir {
     fn drop(&mut self) {
+        if !self.1 {
+            return;
+        }
+        let _ = atb(self).arg("stop").output();
         // Chrome's helpers may write a last file while the folder goes.
         for _ in 0..20 {
             if fs::remove_dir_all(&self.0).is_ok() || !self.0.exists() {
@@ -299,7 +308,7 @@ fn a_tab_open_in_chrome_can_be_read_and_is_left_open() {
     let mut t = Screen::start(&["--chrome-dir", data.to_str().unwrap()]);
     t.until("New tab");
     t.keys("T");
-    t.until("Chrome  Test /frames");
+    t.until("Chrome · Test /frames");
     t.keys("G\r");
     t.until("inside the frame");
     t.until("Chrome tab");
@@ -756,34 +765,23 @@ fn calls_at_the_same_time_do_not_mix() {
 }
 
 #[test]
-fn an_agent_in_a_running_atb_keeps_its_own_folder_and_its_own_view() {
+fn files_come_from_the_folder_of_the_agent() {
     use serde_json::json;
     let site = Site::start();
     let dir = Dir::new();
-    let (person, work) = (dir.0.join("person"), dir.0.join("work"));
-    for d in [&person, &work] {
+    let (other, work) = (dir.0.join("other"), dir.0.join("work"));
+    for d in [&other, &work] {
         fs::create_dir(d).unwrap();
         fs::write(d.join("report.txt"), d.to_str().unwrap()).unwrap();
     }
-    let child = atb(&dir).args(["--serve", "--own", "--headless"]).current_dir(&person).stdout(Stdio::null()).spawn().unwrap();
-    let mut server = Proc(child);
-    wait("atb listens", || dir.0.join("agent.sock").exists());
-    let mut m = Mcp::start_in(Dir(dir.0.clone()), &work, &[]);
+    let mut m = Mcp::start_in(dir, &work, &["--own", "--headless"]);
     m.initialize();
-
-    let ctl = |args: &[&str]| {
-        let o = atb(&dir).arg("ctl").args(args).output().unwrap();
-        String::from_utf8([o.stdout, o.stderr].concat()).unwrap()
-    };
-    let p = ctl(&["open", &site.url("/links")]);
-    has(&ctl(&["click", &number(&p, "Get file")]), "NOTE: Download");
     let p = m.call("browser_navigate", json!({ "url": site.url("/upload") })).unwrap();
-    assert!(!p.contains("NOTE"), "another agent's download is not news for this one:\n{p}");
     let attach = json!({ "target": number(&p, "<button \"Attach\"") });
     m.call("browser_click", attach.clone()).unwrap();
     let mut upload = |f: std::path::PathBuf| m.call("browser_file_upload", json!({ "paths": [f] }));
     assert!(upload("report.txt".into()).unwrap_err().contains("full path"));
-    assert!(upload(person.join("report.txt")).unwrap_err().contains("outside"));
+    assert!(upload(other.join("report.txt")).unwrap_err().contains("outside"));
     has(&upload(work.join("report.txt")).unwrap(), &format!("got report.txt {}", work.to_str().unwrap().len()));
 
     // A page that asked and then went away does not leave its question to the next one.
@@ -791,22 +789,21 @@ fn an_agent_in_a_running_atb_keeps_its_own_folder_and_its_own_view() {
     m.call("browser_navigate", json!({ "url": site.url("/upload") })).unwrap();
     let e = m.call("browser_file_upload", json!({ "paths": [work.join("report.txt")] })).unwrap_err();
     has(&e, "has not asked");
+}
 
-    // What another agent did in between is news for this one.
-    m.call("browser_navigate", json!({ "url": site.url("/tall") })).unwrap();
-    ctl(&["more"]);
-    has(&m.call("browser_press_key", json!({ "key": "Escape" })).unwrap(), "+ the end was seen");
-
-    // References end with the atb that gave them.
-    let old = number(&m.call("browser_navigate", json!({ "url": site.url("/links") })).unwrap(), "Account");
-    server.stop();
-    let child = atb(&dir).args(["--serve", "--own", "--headless"]).stdout(Stdio::null()).spawn().unwrap();
-    let _server = Proc(child);
-    wait("atb listens again", || dir.0.join("agent.sock").exists());
-    has(&ctl(&["click", &old]), "started again");
-    ctl(&["open", &site.url("/links")]);
-    m.call("browser_tabs", json!({ "action": "list" })).unwrap();
-    assert!(m.call("browser_click", json!({ "target": old })).unwrap_err().contains("started again"));
+#[test]
+fn shell_references_end_with_the_atb_that_gave_them() {
+    let site = Site::start();
+    let mut a = Agent::own();
+    let old = number(&a.ok(&["open", &site.url("/links")]), "Account");
+    a._proc.stop();
+    let dir = std::mem::replace(&mut a.dir, Dir::new());
+    let a = Agent::start(dir, &["--own", "--headless"]);
+    assert!(a.run(&["click", &old]).unwrap_err().contains("started again"));
+    a.ok(&["tabs"]);
+    assert!(a.run(&["click", &old]).unwrap_err().contains("started again"));
+    let new = number(&a.ok(&["open", &site.url("/links")]), "Account");
+    has(&a.ok(&["click", &new]), "Please sign in");
 }
 
 #[test]
@@ -894,24 +891,294 @@ fn mcp_says_what_the_person_has_to_do_when_chrome_is_not_ready() {
     has(&e, "chrome://inspect/#remote-debugging");
 }
 
+fn out(dir: &Dir, args: &[&str]) -> String {
+    let o = atb(dir).args(args).output().unwrap();
+    String::from_utf8([o.stdout, o.stderr].concat()).unwrap()
+}
+
+/// Several agents share one Chrome, and none can see or touch what another one does.
 #[test]
-fn mcp_joins_an_atb_that_is_open_to_agents() {
+fn every_agent_session_has_its_own_browser() {
     use serde_json::json;
     let site = Site::start();
-    let mut t = Screen::start(&["--own", "--headless", "--agent", &site.url("/me")]);
-    t.until("Please sign in");
-    let shared = Dir(t.dir.0.clone());
-    let mut m = Mcp::start(shared, &[]);
+    let dir = Dir::new();
+    let mut a = Mcp::start_in(dir.shared(), &dir.0, &["--own", "--headless"]);
+    let mut b = Mcp::start_in(dir.shared(), &dir.0, &["--own", "--headless"]);
+    a.initialize();
+    b.initialize();
+    let pa = a.call("browser_navigate", json!({ "url": site.url("/form") })).unwrap();
+    b.call("browser_navigate", json!({ "url": site.url("/two") })).unwrap();
+    a.call("browser_tabs", json!({ "action": "new", "url": site.url("/me") })).unwrap();
+
+    let list = b.call("browser_tabs", json!({ "action": "list" })).unwrap();
+    assert!(list.contains("/two") && !list.contains("/form") && !list.contains("/me"), "{list}");
+    assert!(b.call("browser_click", json!({ "target": number(&pa, "<button \"Send\"") })).is_err());
+    // They do share the logins of the Chrome they are in.
+    b.call("browser_navigate", json!({ "url": site.url("/login") })).unwrap();
+    has(&a.call("browser_reload", json!({})).unwrap(), "Signed in as Ada");
+
+    let s = out(&dir, &["status"]);
+    has(&s, "atb's own Chrome profile \"default\": connected");
+    assert_eq!((s.matches("  test  ").count(), s.matches("2 tabs").count(), s.matches("1 tab\n").count()), (2, 1, 1), "{s}");
+    // One leaving takes its own tabs along and leaves the other alone.
+    drop(a);
+    wait("the first session is gone", || out(&dir, &["status"]).matches("  test  ").count() == 1);
+    has(&b.call("browser_navigate", json!({ "url": site.url("/me") })).unwrap(), "Signed in as Ada");
+}
+
+/// A person looks into an agent's session, sees what it does, and takes over for a moment.
+#[test]
+fn a_person_watches_an_agent_and_takes_over() {
+    use serde_json::json;
+    let site = Site::start();
+    let mut m = Mcp::start(Dir::new(), &["--own", "--headless"]);
     m.initialize();
+    has(&out(&m.dir, &["watch"]), "no agent is using atb now");
+    m.call("browser_navigate", json!({ "url": site.url("/me") })).unwrap();
+    let mut t = Screen::on(m.dir.shared(), &["watch"], false);
+    t.until("Please sign in");
     m.call("browser_navigate", json!({ "url": site.url("/form") })).unwrap();
-    // The person sees what the agent does, and takes over for a moment.
     t.until("Order");
     t.keys("\t\r");
     t.until("Name: old");
     t.keys("\x15Ada\t");
     t.until("[Ada");
     has(&m.call("browser_snapshot", json!({})).unwrap(), "<field = \"Ada\" (Name)>");
-    drop(m);
+    // The view follows the agent to another tab.
+    m.call("browser_tabs", json!({ "action": "new", "url": site.url("/two") })).unwrap();
+    t.until("First");
+    assert!(out(&m.dir, &["watch", "99"]).contains("there is no agent 99"));
+    // Also when the tab it was in is closed.
+    m.call("browser_tabs", json!({ "action": "close" })).unwrap();
+    t.until("[Ada");
+    m.call("browser_tabs", json!({ "action": "new", "url": site.url("/two") })).unwrap();
+    t.until("First");
+
+    // With agents in two Chromes, a number alone can mean both.
+    let mut other = Mcp::start_in(m.dir.shared(), &m.dir.0, &["--own=second", "--headless"]);
+    other.initialize();
+    other.call("browser_navigate", json!({ "url": site.url("/tall") })).unwrap();
+    let s = out(&m.dir, &["status"]);
+    let id = |name: &str| {
+        s.split(&format!("own-{name}:")).nth(1).unwrap_or_else(|| panic!("{s}")).split(' ').next().unwrap().to_string()
+    };
+    let mut second = Screen::on(m.dir.shared(), &["watch", &format!("own-second:{}", id("second"))], false);
+    second.until("row 3");
+    drop(other);
+    second.until("session ended");
+
+    // Looking away leaves the agent's tabs alone.
+    t.keys("q");
+    wait("the view closes", || !matches!(t.child.try_wait(), Ok(None)));
+    let list = m.call("browser_tabs", json!({ "action": "list" })).unwrap();
+    assert!(list.contains("/form") && list.contains("/two"), "{list}");
+}
+
+/// People quit and restart Chrome in the middle of an agent's work.
+#[test]
+fn an_agent_goes_on_after_chrome_quits() {
+    use serde_json::json;
+    let site = Site::start();
+    let mut m = Mcp::start(Dir::new(), &["--own", "--headless"]);
+    m.initialize();
+    let old = number(&m.call("browser_navigate", json!({ "url": site.url("/links") })).unwrap(), "Account");
+    let of = format!("Google Chrome --user-data-dir={}", m.dir.0.display());
+    let pids = String::from_utf8(Command::new("pgrep").args(["-f", &of]).output().unwrap().stdout).unwrap();
+    let pid: i32 = pids.lines().next().expect("a running Chrome").parse().unwrap();
+    // SAFETY: a signal to the Chrome this test's atb started.
+    unsafe { libc::kill(pid, libc::SIGTERM) };
+    std::thread::sleep(Duration::from_secs(1));
+    // The first call may be the one that finds out.
+    let again = m.call("browser_navigate", json!({ "url": site.url("/links") }));
+    let p = again.or_else(|_| m.call("browser_navigate", json!({ "url": site.url("/links") }))).unwrap();
+    has(&p, "Account");
+    assert!(m.call("browser_click", json!({ "target": old })).unwrap_err().contains("earlier page"));
+}
+
+/// Stands in for a Chrome that asks before every connection, which no test can click away. It
+/// allows them, and counts how often it had to ask.
+struct AskingChrome {
+    dir: Dir,
+    asked: Arc<AtomicU32>,
+}
+
+impl AskingChrome {
+    /// One where the person clicks Cancel.
+    fn refusing() -> AskingChrome {
+        let dir = Dir::new();
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        fs::write(dir.0.join("chrome/DevToolsActivePort"), format!("{}\n/devtools/browser/fake", l.local_addr().unwrap().port()))
+            .unwrap();
+        let asked = Arc::new(AtomicU32::new(0));
+        let count = asked.clone();
+        std::thread::spawn(move || {
+            for mut s in l.incoming().flatten() {
+                let mut request = [0; 2048];
+                // A mere look whether the port is open sends nothing.
+                if s.read(&mut request).is_ok_and(|n| n > 0) {
+                    count.fetch_add(1, Ordering::SeqCst);
+                    let _ = s.write_all(b"HTTP/1.1 403 Forbidden\r\ncontent-length: 0\r\n\r\n");
+                }
+            }
+        });
+        AskingChrome { dir, asked }
+    }
+
+    /// One that remembers accepts the token it gave with an earlier approval, as Chrome does from
+    /// version 162 on.
+    fn start(remembers: bool) -> AskingChrome {
+        use tokio_tungstenite::tungstenite::{Message, accept_hdr, handshake::server};
+        let dir = Dir::new();
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let place = format!("{}\n/devtools/browser/fake", l.local_addr().unwrap().port());
+        fs::write(dir.0.join("chrome/DevToolsActivePort"), place).unwrap();
+        let asked = Arc::new(AtomicU32::new(0));
+        let count = asked.clone();
+        std::thread::spawn(move || {
+            for s in l.incoming().flatten() {
+                let count = count.clone();
+                std::thread::spawn(move || {
+                    let hello = |r: &server::Request, mut a: server::Response| {
+                        let known = r.headers().get("x-devtools-auth-token").is_some_and(|t| t == "t0ken");
+                        if !(remembers && known) {
+                            count.fetch_add(1, Ordering::SeqCst);
+                            std::thread::sleep(Duration::from_millis(700));
+                            if remembers {
+                                a.headers_mut().insert("x-devtools-auth-token", "t0ken".parse().unwrap());
+                            }
+                        }
+                        Ok(a)
+                    };
+                    // A mere look whether the port is open ends here.
+                    let Ok(mut ws) = accept_hdr(s, hello) else { return };
+                    let mut n = 0;
+                    while let Ok(m) = ws.read() {
+                        let Message::Text(m) = m else { continue };
+                        let m: serde_json::Value = serde_json::from_str(&m).unwrap();
+                        n += 1;
+                        let result = serde_json::json!({
+                            "targetId": format!("T{n}"), "sessionId": format!("S{n}"), "targetInfos": [],
+                            "frameTree": { "frame": { "id": format!("T{n}"), "url": "about:blank" } },
+                        });
+                        let _ = ws.send(Message::text(serde_json::json!({ "id": m["id"], "result": result }).to_string()));
+                    }
+                });
+            }
+        });
+        AskingChrome { dir, asked }
+    }
+
+    fn times_asked(&self) -> u32 {
+        self.asked.load(Ordering::SeqCst)
+    }
+
+    fn agent(&self) -> Mcp {
+        let mut m = Mcp::start_in(self.dir.shared(), &self.dir.0, &["--chrome-dir", self.dir.0.join("chrome").to_str().unwrap()]);
+        m.initialize();
+        m
+    }
+}
+
+fn list_tabs(m: &mut Mcp) -> String {
+    m.call("browser_tabs", serde_json::json!({ "action": "list" })).unwrap()
+}
+
+#[test]
+fn the_person_allows_once_for_all_sessions() {
+    let chrome = AskingChrome::start(false);
+    // Two at the same moment, one later, and one after all of them have gone.
+    let (mut a, mut b) = (chrome.agent(), chrome.agent());
+    let ids: Vec<_> = [&mut a, &mut b]
+        .into_iter()
+        .map(|m| m.post("tools/call", serde_json::json!({ "name": "browser_tabs", "arguments": { "action": "list" } })))
+        .collect();
+    assert_eq!(
+        (a.answer(ids[0])["result"]["isError"].clone(), b.answer(ids[1])["result"]["isError"].clone()),
+        (false.into(), false.into())
+    );
+    list_tabs(&mut chrome.agent());
+    drop((a, b));
+    std::thread::sleep(Duration::from_secs(3));
+    list_tabs(&mut chrome.agent());
+    assert_eq!(chrome.times_asked(), 1);
+
+    // A connection that hangs up without an answer does not keep the others from being stopped.
+    let broken = std::os::unix::net::UnixListener::bind(chrome.dir.0.join("hub-broken.sock")).unwrap();
+    std::thread::spawn(move || broken.incoming().for_each(drop));
+    has(&out(&chrome.dir, &["stop"]), "Stopped");
+    fs::remove_file(chrome.dir.0.join("hub-broken.sock")).unwrap();
+    has(&out(&chrome.dir, &["status"]), "not connected");
+    list_tabs(&mut chrome.agent());
+    assert_eq!(chrome.times_asked(), 2, "after atb stop the person is asked again");
+}
+
+/// Whoever asked has to learn why it did not work, or they cannot do anything about it.
+#[test]
+fn a_failed_connection_says_why() {
+    use serde_json::json;
+    let chrome = AskingChrome::refusing();
+    let mut m = chrome.agent();
+    let e = m.call("browser_navigate", json!({ "url": "example.com" })).unwrap_err();
+    has(&e, "did not allow the connection");
+    assert!(m.call("browser_navigate", json!({ "url": "example.com" })).is_err());
+    assert_eq!(chrome.times_asked(), 2, "a later try asks again");
+
+    let dir = Dir::new();
+    let o = atb(&dir).env("ATB_CHROME", "/no/such/chrome").args(["--serve", "--own", "--headless"]).output().unwrap();
+    has(&String::from_utf8(o.stderr).unwrap(), "cannot start /no/such/chrome");
+}
+
+/// The shared connection can die without a word; what it leaves behind is not left for good.
+#[test]
+fn a_chrome_left_by_a_crash_is_used_and_closed() {
+    let site = Site::start();
+    let mut m = Mcp::start(Dir::new(), &["--own", "--headless"]);
+    m.initialize();
+    m.call("browser_navigate", serde_json::json!({ "url": site.url("/me") })).unwrap();
+    let pids = |what: &str| {
+        let of = format!("{what}{}", m.dir.0.display());
+        let o = Command::new("pgrep").args(["-f", &of]).output().unwrap().stdout;
+        String::from_utf8(o).unwrap().lines().map(|l| l.parse::<i32>().unwrap()).collect::<Vec<_>>()
+    };
+    let hub = String::from_utf8(
+        Command::new("lsof").args(["-t", m.dir.0.join("hub-own-default.lock").to_str().unwrap()]).output().unwrap().stdout,
+    )
+    .unwrap();
+    // SAFETY: a signal to the process this test's atb started.
+    unsafe { libc::kill(hub.trim().parse().unwrap(), libc::SIGKILL) };
+    std::thread::sleep(Duration::from_millis(500));
+    let chrome = "Google Chrome --user-data-dir=";
+    let before = pids(chrome);
+    assert_eq!(before.len(), 1, "Chrome itself goes on");
+    let dir = m.dir.shared();
+    out(&dir, &["status"]);
+    let mut again = Mcp::start_in(dir, &m.dir.0, &["--own", "--headless"]);
+    again.initialize();
+    has(&again.call("browser_navigate", serde_json::json!({ "url": site.url("/me") })).unwrap(), "Please sign in");
+    assert_eq!(pids(chrome), before);
+    drop(again);
+    wait("the last one out closes it", || pids(chrome).is_empty());
+}
+
+#[test]
+fn an_approval_that_chrome_remembers_is_used_until_atb_stop() {
+    let chrome = AskingChrome::start(true);
+    list_tabs(&mut chrome.agent());
+    let token =
+        fs::read_dir(&chrome.dir.0).unwrap().flatten().find(|f| f.file_name().to_string_lossy().ends_with(".token")).unwrap();
+    assert_eq!(fs::metadata(token.path()).unwrap().permissions().mode() & 0o777, 0o600);
+    // The shared connection dies without a word, as in a crash.
+    let of = format!("hub .*{}", chrome.dir.0.display());
+    let pids = String::from_utf8(Command::new("pgrep").args(["-f", &of]).output().unwrap().stdout).unwrap();
+    let pid: i32 = pids.trim().parse().expect("exactly one shared connection");
+    // SAFETY: a signal to the process this test's atb started.
+    unsafe { libc::kill(pid, libc::SIGKILL) };
+    list_tabs(&mut chrome.agent());
+    assert_eq!(chrome.times_asked(), 1);
+    out(&chrome.dir, &["stop"]);
+    assert!(!token.path().exists());
+    list_tabs(&mut chrome.agent());
+    assert_eq!(chrome.times_asked(), 2);
 }
 
 #[test]
@@ -948,12 +1215,11 @@ struct Screen {
 
 impl Screen {
     fn start(args: &[&str]) -> Screen {
-        Screen::on(args, false)
+        Screen::on(Dir::new(), args, false)
     }
 
     /// With pictures, this terminal answers the graphics question the way Ghostty does.
-    fn on(args: &[&str], pictures: bool) -> Screen {
-        let dir = Dir::new();
+    fn on(dir: Dir, args: &[&str], pictures: bool) -> Screen {
         let size = PtySize { rows: 30, cols: 100, pixel_width: 1000, pixel_height: 600 };
         let pty = native_pty_system().openpty(size).unwrap();
         let mut cmd = CommandBuilder::new(ATB);
@@ -1161,7 +1427,7 @@ fn page_text_cannot_command_the_terminal() {
 #[test]
 fn pictures() {
     let site = Site::start();
-    let mut t = Screen::on(&["--own", "--headless", &site.url("/form")], true);
+    let mut t = Screen::on(Dir::new(), &["--own", "--headless", &site.url("/form")], true);
     t.until("Order");
     t.keys("v");
     let png = |raw: &[u8]| {

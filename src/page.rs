@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Result, anyhow, bail};
 use futures_util::future::join_all;
 use serde_json::{Value, json};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, MutexGuard};
 use tokio::time::sleep;
 
 use crate::cdp::{Cdp, Event};
@@ -94,6 +94,17 @@ pub struct Page {
     given_up: RefCell<HashSet<String>>,
 }
 
+struct Turn<'a> {
+    page: &'a Page,
+    _here: MutexGuard<'a, ()>,
+}
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        self.page.cdp.send("", "Hub.unlock", json!({ "targetId": self.page.target }));
+    }
+}
+
 impl Page {
     pub async fn create(cdp: &Cdp) -> Result<Rc<Page>> {
         let hidden = cdp.call("", "Target.createTarget", json!({ "url": "about:blank", "hidden": true })).await;
@@ -145,6 +156,15 @@ impl Page {
             "Target.setAutoAttach",
             json!({ "autoAttach": true, "waitForDebuggerOnStart": false, "flatten": true, "filter": [{ "type": "iframe" }] }),
         );
+    }
+
+    /// Also keeps out someone who watches this tab from another atb.
+    async fn take_turn(&self) -> Result<Turn<'_>> {
+        // Made before the wait, so that giving up also gives back the place in the line.
+        let turn = Turn { page: self, _here: self.turn.lock().await };
+        let lock = self.cdp.call_for("", "Hub.lock", json!({ "targetId": self.target }), crate::hub::TURN_WAIT);
+        lock.await.map_err(|_| anyhow!("someone else is typing in this tab; try again"))?;
+        Ok(turn)
     }
 
     pub fn resize(&self, width: u32, height: u32, scale: u32) {
@@ -487,7 +507,7 @@ impl Page {
     }
 
     pub async fn mouse(&self, x: f64, y: f64, clicks: u32) -> Result<()> {
-        let _turn = self.turn.lock().await;
+        let _turn = self.take_turn().await?;
         self.press_mouse(x, y, clicks).await
     }
 
@@ -509,7 +529,7 @@ impl Page {
     }
 
     pub async fn click(&self, id: u32, clicks: u32) -> Result<()> {
-        let _turn = self.turn.lock().await;
+        let _turn = self.take_turn().await?;
         let (place, mut at) = self.on(id, |n| format!("point({n})")).await?;
         if at["ok"] == true {
             if place.session != self.session {
@@ -542,7 +562,7 @@ impl Page {
     /// Without a text the field keeps what it has and only gets the focus. False means the page
     /// opened a dialog before the text was in, which leaving the field before this one can do.
     pub async fn fill(&self, id: u32, text: Option<&str>, enter: bool) -> Result<bool> {
-        let _turn = self.turn.lock().await;
+        let _turn = self.take_turn().await?;
         let value = Value::from(text).to_string();
         let Some((place, left)) = self.held(self.on(id, |n| format!("fill({n}, {value})"))).await? else { return Ok(false) };
         match (left.as_str(), text) {
@@ -559,7 +579,7 @@ impl Page {
     }
 
     pub async fn press(&self, key: &str) -> Result<()> {
-        let _turn = self.turn.lock().await;
+        let _turn = self.take_turn().await?;
         self.press_in(&self.session, key).await
     }
 
@@ -571,7 +591,7 @@ impl Page {
     }
 
     pub async fn insert(&self, text: &str) -> Result<()> {
-        let _turn = self.turn.lock().await;
+        let _turn = self.take_turn().await?;
         self.input(&self.session, "Input.insertText", json!({ "text": text })).await
     }
 
@@ -617,7 +637,7 @@ impl Page {
             }
             _ => return self.fill(id, Some(value), enter).await,
         }
-        let _turn = self.turn.lock().await;
+        let _turn = self.take_turn().await?;
         if enter {
             self.press_in(&place.session, "enter").await?;
         }

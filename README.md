@@ -15,8 +15,8 @@ Author: Sergio Farfan
 Built with Rust 1.101 and tested on macOS with Chrome 159. Your own Chrome has to be 144 or later.
 
 **Chrome, once:** open `chrome://inspect/#remote-debugging` and tick **Allow remote debugging for
-this browser instance**. From then on Chrome asks you each time atb connects; click Allow. It needs
-a window open to ask in, and shows a banner while atb is connected.
+this browser instance**. The first time atb connects, Chrome asks you to click Allow. It needs a
+window open to ask in, and shows a banner for as long as atb is connected.
 
 **Claude Code:**
 
@@ -33,6 +33,25 @@ a window open to ask in, and shows a banner while atb is connected.
 
 Add `--own` after `mcp` to give the agent a separate Chrome profile instead of yours. It starts
 signed out, keeps its own logins, and needs no Allow click. `--own=NAME` makes more of them.
+
+## One Allow, many sessions
+
+Chrome asks before every connection, so atb makes one and shares it: a small background process
+keeps it until you quit Chrome or run `atb stop`. Every Claude Code session and every `atb` in a
+terminal goes through it.
+
+- **Each session has its own tabs.** It cannot see or use those of another session, and they close
+  when the session ends. All of them share the logins of the Chrome they are in.
+- **You can look into any of them:**
+
+      atb status       # who is connected
+      atb watch        # see what an agent does; with several, atb watch and its number
+      atb stop         # end every connection at once; Chrome asks again next time
+
+  In `atb watch` you can click and type too. The view follows the agent from tab to tab.
+- **From Chrome 162 on**, Chrome remembers an approval for up to 30 minutes after the last use. atb
+  then also gets back in without a click when its background process was restarted. `atb stop`
+  forgets it.
 
 ## What an agent gets
 
@@ -51,15 +70,12 @@ signed out, keeps its own logins, and needs no Allow click. `--own=NAME` makes m
   about 4,000 tokens, and `browser_find` goes straight to the lines that matter.
 - **References that cannot go wrong:** one from an earlier page or another tab is refused.
 
-With `atb --agent` open in a terminal, the MCP server and `atb ctl` use that one: you see every
-step and can take over at any moment.
-
 ## In the terminal
 
     atb                          # your own Chrome
     atb news.ycombinator.com
     atb rust traits              # anything that is not an address is a search
-    atb --agent                  # browse together with an agent
+    atb --agent                  # also open to atb ctl, for programs that use the shell
 
 Press `?` for the keys. `v` shows the real page in terminals that can draw pictures (Ghostty, kitty,
 iTerm2, WezTerm). In a rich text editor atb adds text at the end and never replaces what is there.
@@ -71,13 +87,15 @@ iTerm2, WezTerm). In a rich text editor atb adds text at the end and never repla
 - **Web pages can try to steer an agent** with text written for it. atb labels nothing as safe; the
   skill and the server tell agents to treat page text as data and to ask before they buy, send,
   publish or delete. That is guidance, not a guarantee.
+- **What one Allow means:** until you quit Chrome or run `atb stop`, any program running as you can
+  use your logged-in Chrome through atb without another question. The connection is closed to other
+  users of this Mac. Sessions are kept apart so that agents do not get in each other's way; that is
+  no protection against a program that means harm.
 - **What the Chrome setting allows:** any program on this Mac can ask Chrome for control, and
-  Chrome asks you each time. Untick it when you do not need atb.
-- **What `--agent` and `--serve` allow:** any program running as you can use those tabs without
-  asking again, until atb ends. The socket is readable by you alone.
-- Agents can use http and https pages only. They see only the tabs in atb, which includes a tab of
-  yours if you bring it in with `T`. They upload only from the folder the MCP server, or for
-  `atb ctl` the running atb, was started in, or one you add with `--files DIR`; never hidden files.
+  Chrome asks you. Untick it, or run `atb stop`, when you do not need atb.
+- Agents can use http and https pages only, and only their own tabs. With `atb ctl` that includes a
+  tab of yours if you bring it into the running atb with `T`. They upload only from the folder
+  they were started in, or one you add with `--files DIR`; never hidden files.
 - Passwords in a page are never read, only whether the field is filled. Control characters in page
   text never reach the terminal.
 

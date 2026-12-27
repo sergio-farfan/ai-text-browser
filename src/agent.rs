@@ -1,5 +1,5 @@
 //! What an agent can ask for, and how it is answered. The MCP server and `atb ctl` are two ways in.
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -170,11 +170,7 @@ impl Answer {
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct Ask {
     pub act: Act,
-    /// Tells agents apart, so that each is told what changed since its own last look.
-    pub client: u64,
-    /// Where this agent may upload from; without it, where the browser was started.
-    pub folders: Option<Vec<PathBuf>>,
-    /// The atb the agent's references came from, when it knows.
+    /// The atb that the references of a shell command came from, when it is known.
     pub browser: Option<u64>,
 }
 
@@ -182,6 +178,8 @@ pub struct Request {
     pub ask: Ask,
     pub reply: oneshot::Sender<Answer>,
     pub since: Instant,
+    /// The program that asks, as it names itself.
+    pub from: Option<String>,
 }
 
 /// Codex gives up after 60 seconds, and an answer that comes later is lost.
@@ -212,7 +210,7 @@ pub struct Chooser {
     pub node: i64,
 }
 
-type Seen = HashMap<(u64, String), (u32, Vec<String>)>;
+type Seen = HashMap<String, (u32, Vec<String>)>;
 
 /// The tabs in order, and which one is in front.
 pub type Tabs = Vec<(Rc<Page>, bool)>;
@@ -222,11 +220,13 @@ pub struct Shared {
     pub current: RefCell<Rc<Page>>,
     /// The latest news, each with its time, so that an agent only gets what came after its last look.
     notices: RefCell<VecDeque<(Instant, String)>>,
-    heard: RefCell<HashMap<u64, Instant>>,
+    heard: Cell<Option<Instant>>,
     /// By tab.
     pub choosers: RefCell<HashMap<String, Chooser>>,
-    /// The page as it was at the last answer, for each agent and tab, with its document.
+    /// Each tab as it was at the last answer, with its document.
     seen: RefCell<Seen>,
+    /// Windows the page opened that are not here yet.
+    pub opening: Cell<u32>,
     /// One request at a time: two at once would act on each other's page.
     turn: Mutex<()>,
     folders: Vec<PathBuf>,
@@ -237,9 +237,10 @@ impl Shared {
         Shared {
             current: RefCell::new(first),
             notices: RefCell::default(),
-            heard: RefCell::default(),
+            heard: Cell::default(),
             choosers: RefCell::default(),
             seen: RefCell::default(),
+            opening: Cell::new(0),
             turn: Mutex::new(()),
             folders,
         }
@@ -247,6 +248,11 @@ impl Shared {
 }
 
 impl Shared {
+    pub fn forget(&self, target: &str) {
+        self.seen.borrow_mut().remove(target);
+        self.choosers.borrow_mut().remove(target);
+    }
+
     pub fn note(&self, text: impl Into<String>) {
         let mut notices = self.notices.borrow_mut();
         notices.push_back((Instant::now(), text.into()));
@@ -255,8 +261,8 @@ impl Shared {
         }
     }
 
-    fn news(&self, client: u64) -> Vec<String> {
-        let since = self.heard.borrow_mut().insert(client, Instant::now());
+    fn news(&self) -> Vec<String> {
+        let since = self.heard.replace(Some(Instant::now()));
         self.notices.borrow().iter().filter(|(t, _)| since.is_none_or(|s| *t > s)).map(|(_, n)| n.clone()).collect()
     }
 }
@@ -280,7 +286,8 @@ pub async fn run(shared: &Shared, cdp: &Cdp, tx: &mpsc::UnboundedSender<Msg>, se
         if since.elapsed() + Duration::from_secs(10) > DEADLINE {
             bail!("atb was busy with another call and did nothing for this one; try it again");
         }
-        shared.heard.borrow_mut().entry(ask.client).or_insert(since);
+        // What a person did here before the first request is not news for the agent.
+        shared.heard.set(shared.heard.get().or(Some(since)));
         perform(shared, cdp, tx, search, ask).await
     };
     let done = tokio::time::timeout_at((since + DEADLINE).into(), work).await;
@@ -296,7 +303,7 @@ async fn tell<T>(tx: &mpsc::UnboundedSender<Msg>, msg: impl FnOnce(oneshot::Send
 }
 
 async fn perform(shared: &Shared, cdp: &Cdp, tx: &mpsc::UnboundedSender<Msg>, search: &str, ask: Ask) -> Result<Answer> {
-    let Ask { act, client, folders, browser } = ask;
+    let Ask { act, browser } = ask;
     let refers = matches!(act, Act::Click { .. } | Act::Fill { .. } | Act::Select { .. });
     if refers && browser.is_some_and(|b| b != this_browser()) {
         bail!("atb was started again since, and the references with it; read the page again");
@@ -304,11 +311,11 @@ async fn perform(shared: &Shared, cdp: &Cdp, tx: &mpsc::UnboundedSender<Msg>, se
     match act {
         Act::Tab { n } => {
             tell(tx, |r| Msg::ShowTab(n, r)).await?;
-            return report(shared, client, View::Part(1, false)).await;
+            return report(shared, View::Part(1, false)).await;
         }
         Act::CloseTab { n } => {
             tell(tx, |r| Msg::CloseTab(n, r)).await?;
-            return report(shared, client, View::Part(1, false)).await;
+            return report(shared, View::Part(1, false)).await;
         }
         Act::Tabs => {
             let tabs = tell(tx, Msg::ListTabs).await?;
@@ -321,7 +328,7 @@ async fn perform(shared: &Shared, cdp: &Cdp, tx: &mpsc::UnboundedSender<Msg>, se
         web_only(&page)?;
     }
     if page.dialog.borrow().is_some() && !matches!(act, Act::Dialog { .. }) {
-        return report(shared, client, View::Changes).await;
+        return report(shared, View::Changes).await;
     }
     let mut view = View::Changes;
     match act {
@@ -369,8 +376,7 @@ async fn perform(shared: &Shared, cdp: &Cdp, tx: &mpsc::UnboundedSender<Msg>, se
         Act::Wait { text, gone, secs } => wait(&page, &text, &gone, secs).await?,
         Act::Shot { full } => return Ok(Answer { ok: true, image: page.shot(full).await?, ..Answer::default() }),
         Act::Upload { paths } => {
-            let folders = folders.as_ref().unwrap_or(&shared.folders);
-            let files = paths.iter().map(|p| may_upload(Path::new(p), folders)).collect::<Result<Vec<_>>>()?;
+            let files = paths.iter().map(|p| may_upload(Path::new(p), &shared.folders)).collect::<Result<Vec<_>>>()?;
             let c = shared.choosers.borrow_mut().remove(&page.target).filter(|c| c.document == page.document());
             let c = c.ok_or_else(|| anyhow!("this page has not asked for a file; click its upload button first"))?;
             c.page.set_files(&c.session, c.node, &files).await?;
@@ -392,7 +398,7 @@ async fn perform(shared: &Shared, cdp: &Cdp, tx: &mpsc::UnboundedSender<Msg>, se
             )));
         }
     }
-    report(shared, client, view).await
+    report(shared, view).await
 }
 
 /// The tabs of atb. What else is open in Chrome is not the agent's business.
@@ -495,9 +501,13 @@ enum View {
     Changes,
 }
 
-async fn report(shared: &Shared, client: u64, view: View) -> Result<Answer> {
+async fn report(shared: &Shared, view: View) -> Result<Answer> {
     let mut page = shared.current.borrow().clone();
     page.settle().await;
+    let patience = Instant::now() + Duration::from_secs(10);
+    while shared.opening.get() > 0 && Instant::now() < patience {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     let now = shared.current.borrow().clone();
     if !Rc::ptr_eq(&page, &now) {
         page = now;
@@ -507,7 +517,7 @@ async fn report(shared: &Shared, client: u64, view: View) -> Result<Answer> {
     let mut a = Answer { ok: true, ..Answer::default() };
     if let Some(d) = page.dialog.borrow().as_ref() {
         a.dialog = format!("({}): {}", d.kind, d.message);
-        a.notes = shared.news(client);
+        a.notes = shared.news();
         return Ok(a);
     }
     // Chrome gives hidden tabs little of a busy machine, so a part of the page can take a while.
@@ -532,9 +542,9 @@ async fn report(shared: &Shared, client: u64, view: View) -> Result<Answer> {
         bail!("the page has only {} parts", parts.len());
     }
     // Only now, so that an answer that failed does not lose them.
-    a.notes = shared.news(client);
-    let key = (client, page.target.clone());
-    let before = if plain { shared.seen.borrow_mut().insert(key, (page.document(), lines.clone())) } else { None };
+    a.notes = shared.news();
+    let before =
+        if plain { shared.seen.borrow_mut().insert(page.target.clone(), (page.document(), lines.clone())) } else { None };
     if let (View::Changes, Some((document, old))) = (&view, before)
         && document == page.document()
         && let Some(changes) = changed(&old, &lines)

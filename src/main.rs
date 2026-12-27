@@ -1,5 +1,17 @@
+// =============================================================================
+//  Title        : atb command line
+//  File         : src/main.rs
+//  Description  : Entry point: the options, the subcommands (mcp, ctl, watch,
+//                 status, stop, skill) and the terminal browser.
+//  Author       : Sergio Farfan <sergio.farfan@gmail.com>
+//  Version      : 0.2.0
+//  Created      : 2026-12-27
+//  Updated      : 2026-12-27
+//  License      : MIT (see LICENSE)
+//  Repository   : https://github.com/sergio-farfan/ai-text-browser
+//  Runtime      : Rust 2024 edition, macOS, Google Chrome 144 or later
+// =============================================================================
 //! atb: a terminal browser that works inside the Chrome you already use, for people and for agents.
-//! Author: Sergio Farfan
 mod agent;
 mod app;
 mod cdp;

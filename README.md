@@ -5,7 +5,7 @@ running Chrome, gives pages to an agent as compact text, and lets it click, type
 logins, cookies, extensions and downloads stay in Chrome: nothing is copied. You can watch, or
 browse yourself, in the terminal.
 
-Author: Sergio Farfan
+Author: Sergio Farfan. MIT licence. Read the [disclaimer](#disclaimer) before you connect it to your own Chrome.
 
 ## Set up
 
@@ -117,3 +117,21 @@ iTerm2, WezTerm). In a rich text editor atb adds text at the end and never repla
 
 Uses the installed Chrome with throwaway profiles in `/tmp` and a local web server. Your own Chrome
 is not touched. One test starts a normal Chrome, so its icon shows in the Dock for a moment.
+
+## Disclaimer
+
+atb is provided "as is", without warranty of any kind; the [licence](LICENSE) has the full terms. In plain
+words: use it at your own risk, and only if you understand what it does.
+
+- **You answer for what an agent does through it.** It works with your accounts, so what it sends, buys,
+  changes or deletes counts as done by you. Supervise it.
+- **Check that you may use a site this way.** Many sites limit automated access in their terms. On a work
+  computer or with work accounts, your employer's rules apply too.
+- **Do not rely on it to stop every mistake or attack.** Its limits are guard rails, not a security
+  boundary. Keep it away from accounts and data you cannot afford to lose or expose.
+- **atb is an independent project.** It is not affiliated with, or endorsed by, Google, Anthropic, OpenAI or
+  Microsoft. Chrome is a trademark of Google LLC; other names belong to their owners.
+
+## Licence
+
+MIT, see [LICENSE](LICENSE). Copyright (c) 2026 Sergio Farfan.

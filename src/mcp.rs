@@ -1,3 +1,16 @@
+// =============================================================================
+//  Title        : atb MCP server
+//  File         : src/mcp.rs
+//  Description  : The browser_* tools for Claude Code, Codex and other MCP
+//                 clients.
+//  Author       : Sergio Farfan <sergio.farfan@gmail.com>
+//  Version      : 0.2.0
+//  Created      : 2026-12-27
+//  Updated      : 2026-12-27
+//  License      : MIT (see LICENSE)
+//  Repository   : https://github.com/sergio-farfan/ai-text-browser
+//  Runtime      : Rust 2024 edition, macOS, Google Chrome 144 or later
+// =============================================================================
 //! The browser as an MCP server on stdin and stdout, for Claude Code, Codex and other agents.
 //! Tool names and arguments follow Playwright's MCP server, which models already know how to use.
 use std::sync::Arc;

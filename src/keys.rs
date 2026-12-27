@@ -1,3 +1,15 @@
+// =============================================================================
+//  Title        : atb key names
+//  File         : src/keys.rs
+//  Description  : Turns key names into the key events Chrome expects.
+//  Author       : Sergio Farfan <sergio.farfan@gmail.com>
+//  Version      : 0.2.0
+//  Created      : 2026-12-27
+//  Updated      : 2026-12-27
+//  License      : MIT (see LICENSE)
+//  Repository   : https://github.com/sergio-farfan/ai-text-browser
+//  Runtime      : Rust 2024 edition, macOS, Google Chrome 144 or later
+// =============================================================================
 //! Turns a key into the fields Chrome wants for a key event.
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use serde_json::{Value, json};

@@ -1,3 +1,16 @@
+// =============================================================================
+//  Title        : atb Chrome discovery and start
+//  File         : src/chrome.rs
+//  Description  : Finds the running Chrome, or starts a separate one with a
+//                 profile of its own.
+//  Author       : Sergio Farfan <sergio.farfan@gmail.com>
+//  Version      : 0.2.0
+//  Created      : 2026-12-27
+//  Updated      : 2026-12-27
+//  License      : MIT (see LICENSE)
+//  Repository   : https://github.com/sergio-farfan/ai-text-browser
+//  Runtime      : Rust 2024 edition, macOS, Google Chrome 144 or later
+// =============================================================================
 //! Finds the Chrome to work in: the one already running, or a separate one with its own profile.
 use std::fs;
 use std::path::{Path, PathBuf};

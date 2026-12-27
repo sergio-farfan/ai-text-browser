@@ -1,3 +1,16 @@
+// =============================================================================
+//  Title        : atb terminal browser
+//  File         : src/app.rs
+//  Description  : The browser a person uses in the terminal: tabs, keys, typing,
+//                 pictures and watching an agent.
+//  Author       : Sergio Farfan <sergio.farfan@gmail.com>
+//  Version      : 0.2.0
+//  Created      : 2026-12-27
+//  Updated      : 2026-12-27
+//  License      : MIT (see LICENSE)
+//  Repository   : https://github.com/sergio-farfan/ai-text-browser
+//  Runtime      : Rust 2024 edition, macOS, Google Chrome 144 or later
+// =============================================================================
 //! Browser state, and what every key, page event and agent request does to it.
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;

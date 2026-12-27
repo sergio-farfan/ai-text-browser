@@ -1,3 +1,16 @@
+// =============================================================================
+//  Title        : atb agent actions
+//  File         : src/agent.rs
+//  Description  : What an agent can do with a page, and the text it gets back:
+//                 whole pages, parts, or only the changed lines.
+//  Author       : Sergio Farfan <sergio.farfan@gmail.com>
+//  Version      : 0.2.0
+//  Created      : 2026-12-27
+//  Updated      : 2026-12-27
+//  License      : MIT (see LICENSE)
+//  Repository   : https://github.com/sergio-farfan/ai-text-browser
+//  Runtime      : Rust 2024 edition, macOS, Google Chrome 144 or later
+// =============================================================================
 //! What an agent can ask for, and how it is answered. The MCP server and `atb ctl` are two ways in.
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};

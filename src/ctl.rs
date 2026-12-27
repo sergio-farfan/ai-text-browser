@@ -1,3 +1,16 @@
+// =============================================================================
+//  Title        : atb shell control
+//  File         : src/ctl.rs
+//  Description  : The "atb ctl" commands: the agent actions for programs that
+//                 use the shell.
+//  Author       : Sergio Farfan <sergio.farfan@gmail.com>
+//  Version      : 0.2.0
+//  Created      : 2026-12-27
+//  Updated      : 2026-12-27
+//  License      : MIT (see LICENSE)
+//  Repository   : https://github.com/sergio-farfan/ai-text-browser
+//  Runtime      : Rust 2024 edition, macOS, Google Chrome 144 or later
+// =============================================================================
 //! `atb ctl`: the agent commands from a shell, over a socket only this user can open.
 use std::fs;
 use std::path::{Path, PathBuf};

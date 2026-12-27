@@ -1,3 +1,16 @@
+// =============================================================================
+//  Title        : atb end-to-end tests
+//  File         : tests/browser.rs
+//  Description  : Runs atb against a real Chrome with throwaway profiles and a
+//                 local web server.
+//  Author       : Sergio Farfan <sergio.farfan@gmail.com>
+//  Version      : 0.2.0
+//  Created      : 2026-12-27
+//  Updated      : 2026-12-27
+//  License      : MIT (see LICENSE)
+//  Repository   : https://github.com/sergio-farfan/ai-text-browser
+//  Runtime      : Rust 2024 edition, macOS, Google Chrome 144 or later
+// =============================================================================
 //! End-to-end tests: the real atb, a real Chrome with throwaway profiles, and a local web server.
 use std::collections::HashMap;
 use std::fs;

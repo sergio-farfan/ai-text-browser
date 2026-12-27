@@ -1,3 +1,16 @@
+// =============================================================================
+//  Title        : atb page layout
+//  File         : src/doc.rs
+//  Description  : Turns what the page script reports into lines of text, for the
+//                 terminal and for agents.
+//  Author       : Sergio Farfan <sergio.farfan@gmail.com>
+//  Version      : 0.2.0
+//  Created      : 2026-12-27
+//  Updated      : 2026-12-27
+//  License      : MIT (see LICENSE)
+//  Repository   : https://github.com/sergio-farfan/ai-text-browser
+//  Runtime      : Rust 2024 edition, macOS, Google Chrome 144 or later
+// =============================================================================
 //! The page as text: what the page script returns, laid out for a screen or written out for an agent.
 use std::collections::HashMap;
 

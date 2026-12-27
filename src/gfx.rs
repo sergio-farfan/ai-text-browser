@@ -1,3 +1,15 @@
+// =============================================================================
+//  Title        : atb terminal pictures
+//  File         : src/gfx.rs
+//  Description  : Draws a page as a picture in terminals that support it.
+//  Author       : Sergio Farfan <sergio.farfan@gmail.com>
+//  Version      : 0.2.0
+//  Created      : 2026-12-27
+//  Updated      : 2026-12-27
+//  License      : MIT (see LICENSE)
+//  Repository   : https://github.com/sergio-farfan/ai-text-browser
+//  Runtime      : Rust 2024 edition, macOS, Google Chrome 144 or later
+// =============================================================================
 //! Real pixels in terminals that speak the kitty graphics protocol.
 //! <https://sw.kovidgoyal.net/kitty/graphics-protocol/>
 use std::io::{Read, Write};

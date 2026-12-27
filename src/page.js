@@ -1,3 +1,16 @@
+// =============================================================================
+//  Title        : atb page script
+//  File         : src/page.js
+//  Description  : Runs inside each page: finds the text and the controls, and
+//                 carries out clicks and typing.
+//  Author       : Sergio Farfan <sergio.farfan@gmail.com>
+//  Version      : 0.2.0
+//  Created      : 2026-12-27
+//  Updated      : 2026-12-27
+//  License      : MIT (see LICENSE)
+//  Repository   : https://github.com/sergio-farfan/ai-text-browser
+//  Runtime      : Google Chrome 144 or later
+// =============================================================================
 // Runs in an isolated world of each frame: the page's own scripts can neither see nor change it.
 (() => {
   if (globalThis.__atb) return;

@@ -1,3 +1,16 @@
+// =============================================================================
+//  Title        : atb shared connection
+//  File         : src/hub.rs
+//  Description  : The background process that holds the one approved connection
+//                 to Chrome and keeps the tabs of each session apart.
+//  Author       : Sergio Farfan <sergio.farfan@gmail.com>
+//  Version      : 0.2.0
+//  Created      : 2026-12-27
+//  Updated      : 2026-12-27
+//  License      : MIT (see LICENSE)
+//  Repository   : https://github.com/sergio-farfan/ai-text-browser
+//  Runtime      : Rust 2024 edition, macOS, Google Chrome 144 or later
+// =============================================================================
 //! The one connection to a Chrome that every atb on this machine shares.
 //!
 //! Chrome asks the person to allow each connection, so a small background process makes it once and

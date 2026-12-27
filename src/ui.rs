@@ -1,3 +1,15 @@
+// =============================================================================
+//  Title        : atb terminal drawing
+//  File         : src/ui.rs
+//  Description  : Draws the tab line, the page, the prompts and the help.
+//  Author       : Sergio Farfan <sergio.farfan@gmail.com>
+//  Version      : 0.2.0
+//  Created      : 2026-12-27
+//  Updated      : 2026-12-27
+//  License      : MIT (see LICENSE)
+//  Repository   : https://github.com/sergio-farfan/ai-text-browser
+//  Runtime      : Rust 2024 edition, macOS, Google Chrome 144 or later
+// =============================================================================
 //! Draws the browser. Uses the terminal's own 16 colours, so it follows the user's theme.
 use ratatui::Frame;
 use ratatui::layout::Rect;

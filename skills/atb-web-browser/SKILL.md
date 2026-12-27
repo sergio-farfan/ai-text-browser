@@ -1,7 +1,7 @@
 ---
 name: atb-web-browser
 description: Browse the web in the person's own Chrome, with their logins, through the atb MCP server (browser_* tools of the atb server) or the "atb ctl" command. Use to open, read, search, fill in or test web pages, above all pages that need the person to be signed in. Not for pages a plain fetch can read.
-license: Proprietary
+license: MIT
 metadata:
   author: Sergio Farfan
   version: "0.2.0"

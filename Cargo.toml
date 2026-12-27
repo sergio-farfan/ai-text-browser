@@ -2,7 +2,9 @@
 name = "atb"
 version = "0.2.0"
 edition = "2024"
-authors = ["Sergio Farfan"]
+authors = ["Sergio Farfan <sergio.farfan@gmail.com>"]
+license = "MIT"
+repository = "https://github.com/sergio-farfan/ai-text-browser"
 description = "Terminal browser that works inside your running Chrome"
 
 [dependencies]

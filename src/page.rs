@@ -1,3 +1,16 @@
+// =============================================================================
+//  Title        : atb one tab
+//  File         : src/page.rs
+//  Description  : Reads one tab and acts on it: clicks, typing, fields, frames,
+//                 pictures and history.
+//  Author       : Sergio Farfan <sergio.farfan@gmail.com>
+//  Version      : 0.2.0
+//  Created      : 2026-12-27
+//  Updated      : 2026-12-27
+//  License      : MIT (see LICENSE)
+//  Repository   : https://github.com/sergio-farfan/ai-text-browser
+//  Runtime      : Rust 2024 edition, macOS, Google Chrome 144 or later
+// =============================================================================
 //! One Chrome tab: reading it, acting on it, and following what happens in it.
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};

@@ -2,14 +2,23 @@
 
 A browser for AI agents that works inside the Chrome you already use. It opens hidden tabs in your
 running Chrome, gives pages to an agent as compact text, and lets it click, type and upload. Your
-logins, cookies, extensions and downloads stay in Chrome: nothing is copied. You can watch, or
-browse yourself, in the terminal.
+logins, cookies, extensions and downloads stay in Chrome. You can watch, or browse yourself, in the
+terminal.
 
 Author: Sergio Farfan. MIT licence. Read the [disclaimer](#disclaimer) before you connect it to your own Chrome.
 
+![Demo: Claude Code is asked where a keyboard order is; atb opens the shop in a hidden tab, finds the order, and the answer arrives seven seconds later](docs/atb-demo.gif)
+
+*A real run on a demo shop with invented orders. The typing is sped up.*
+
+The story behind it, with diagrams: [atb: a browser for AI agents, inside the Chrome you already use](https://litmushorizons.com/?p=319).
+
 ## Set up
 
+    git clone https://github.com/sergio-farfan/ai-text-browser
+    cd ai-text-browser
     cargo build --release
+    mkdir -p ~/.local/bin
     install -m 755 target/release/atb ~/.local/bin/atb
 
 Built with Rust 1.101 and tested on macOS with Chrome 159. Your own Chrome has to be 144 or later.
@@ -84,6 +93,8 @@ iTerm2, WezTerm). In a rich text editor atb adds text at the end and never repla
 
 - **An agent acts as you**, in every site you are signed in to. `--own` limits it to the accounts
   you sign in to there.
+- **What an agent reads goes to its model.** The text of a signed-in page is sent to your AI provider,
+  like anything else in the session.
 - **Web pages can try to steer an agent** with text written for it. atb labels nothing as safe; the
   skill and the server tell agents to treat page text as data and to ask before they buy, send,
   publish or delete. That is guidance, not a guarantee.
@@ -117,6 +128,10 @@ iTerm2, WezTerm). In a rich text editor atb adds text at the end and never repla
 
 Uses the installed Chrome with throwaway profiles in `/tmp` and a local web server. Your own Chrome
 is not touched. One test starts a normal Chrome, so its icon shows in the Dock for a moment.
+
+## Problems and ideas
+
+Open an [issue](https://github.com/sergio-farfan/ai-text-browser/issues). For a security problem, please follow [SECURITY.md](SECURITY.md) instead. What changed in each version is in the [changelog](CHANGELOG.md).
 
 ## Disclaimer
 

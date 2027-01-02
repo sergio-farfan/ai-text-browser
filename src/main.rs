@@ -4,9 +4,9 @@
 //  Description  : Entry point: the options, the subcommands (mcp, ctl, watch,
 //                 status, stop, skill) and the terminal browser.
 //  Author       : Sergio Farfan <sergio.farfan@gmail.com>
-//  Version      : 0.2.0
+//  Version      : 0.2.1
 //  Created      : 2026-12-27
-//  Updated      : 2026-12-27
+//  Updated      : 2027-01-01
 //  License      : MIT (see LICENSE)
 //  Repository   : https://github.com/sergio-farfan/ai-text-browser
 //  Runtime      : Rust 2024 edition, macOS, Google Chrome 144 or later
@@ -64,7 +64,8 @@ struct Browser {
     /// Address that searches are added to
     #[arg(long, value_name = "URL", default_value = url::SEARCH)]
     search: String,
-    /// A folder agents may upload files from, besides the one atb is started in
+    /// A folder agents may upload files from, besides the one atb is started in. Needed when that
+    /// one is your home folder, hidden, or in a dot folder of your home
     #[arg(long, value_name = "DIR")]
     files: Vec<PathBuf>,
 }
@@ -198,7 +199,7 @@ fn folders(b: &Browser) -> Vec<PathBuf> {
     let home = std::env::var_os("HOME").map(PathBuf::from).and_then(real);
     // Started from the home folder or above it, "the folder it was started in" would mean everything.
     let everything = |d: &PathBuf| d.parent().is_none() || home.as_ref().is_some_and(|h| h.starts_with(d));
-    let here = std::env::current_dir().ok().and_then(real).filter(|d| !everything(d));
+    let here = std::env::current_dir().ok().and_then(real).filter(|d| !everything(d) && !agent::in_hidden(d, home.as_deref()));
     here.into_iter().chain(b.files.iter().cloned().filter_map(real)).collect()
 }
 
@@ -366,7 +367,7 @@ fn number(all: &hub::Everyone, name: &str, id: u64) -> String {
 }
 
 async fn status() -> Result<()> {
-    let all = hub::status().await;
+    let all = hub::status().await?;
     if all.replies.is_empty() && all.silent.is_empty() {
         println!("atb is not connected to Chrome.");
     }
@@ -385,25 +386,35 @@ async fn status() -> Result<()> {
 }
 
 async fn stop() -> Result<()> {
-    let all = hub::stop().await;
-    let none = all.replies.is_empty() && all.silent.is_empty();
+    let all = hub::stop().await?;
+    if !all.failed.is_empty() {
+        let each: String = all.failed.iter().map(|(name, e)| format!("\n  {}: {e:#}", which(name))).collect();
+        bail!("not everything has ended. Quit Chrome to be sure.{each}");
+    }
     println!(
         "{}",
-        if none { "atb was not connected to Chrome." } else { "Stopped. Chrome asks again the next time atb connects." }
+        match (all.ended, all.forgotten) {
+            (true, _) => "Stopped. Chrome asks again the next time atb connects.",
+            (false, true) => "atb was not connected to Chrome. The approval it had kept is deleted.",
+            (false, false) => "atb was not connected to Chrome.",
+        }
     );
-    silent(&all.silent)
+    Ok(())
 }
 
 /// Shows the tabs of one agent in this terminal, and follows it from tab to tab.
 async fn watch(wanted: Option<&str>) -> Result<()> {
-    let all = hub::status().await;
+    let all = hub::status().await?;
     let sessions = all.replies.iter().flat_map(|(name, r)| r.sessions.iter().map(move |s| (name, s)));
     let agents: Vec<_> = sessions.filter(|(_, s)| !s.who.person).collect();
     let is = |name: &str, id: u64, w: &str| w == format!("{name}:{id}") || w == id.to_string();
     let fits: Vec<_> = agents.iter().filter(|(name, s)| wanted.is_none_or(|w| is(name, s.id, w))).collect();
     let (name, session) = match fits[..] {
         [one] => one,
-        [] if agents.is_empty() => bail!("no agent is using atb now"),
+        [] if agents.is_empty() => {
+            silent(&all.silent)?;
+            bail!("no agent is using atb now");
+        }
         [] => bail!("there is no agent {}; see atb status", wanted.unwrap_or_default()),
         _ => {
             status().await?;

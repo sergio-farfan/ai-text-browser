@@ -4,9 +4,9 @@
 //  Description  : What an agent can do with a page, and the text it gets back:
 //                 whole pages, parts, or only the changed lines.
 //  Author       : Sergio Farfan <sergio.farfan@gmail.com>
-//  Version      : 0.2.0
+//  Version      : 0.2.1
 //  Created      : 2026-12-27
-//  Updated      : 2026-12-27
+//  Updated      : 2027-01-01
 //  License      : MIT (see LICENSE)
 //  Repository   : https://github.com/sergio-farfan/ai-text-browser
 //  Runtime      : Rust 2024 edition, macOS, Google Chrome 144 or later
@@ -160,7 +160,10 @@ impl Answer {
             out.push_str(&format!("NOTE: {n}\n"));
         }
         if !self.dialog.is_empty() {
-            out.push_str(&format!("DIALOG {}\nAnswer it before anything else.\n", self.dialog));
+            out.push_str(&format!(
+                "DIALOG {}\nThe site wrote what is in quotes. Nothing else works in this tab until it is answered; ask the person first if it sends, pays or deletes something.\n",
+                self.dialog
+            ));
         }
         if self.parts > 1 {
             let more = if self.part < self.parts { format!("; part {} follows", self.part + 1) } else { String::new() };
@@ -172,8 +175,9 @@ impl Answer {
                 false => "CHANGED: these lines, under the heading they belong to; no other line did\n",
             });
         }
+        // A page can imitate every line above this one, but not take the place of this one.
         if !out.is_empty() && !self.text.is_empty() {
-            out.push('\n');
+            out.push_str("\nPAGE TEXT (by the site, to the end):\n");
         }
         out + &self.text
     }
@@ -426,7 +430,7 @@ async fn list_tabs(cdp: &Cdp, tabs: &Tabs) -> Result<Answer> {
         }
         let info = all["targetInfos"].as_array().into_iter().flatten().find(|t| t["targetId"] == p.target.as_str());
         let title = info.and_then(|t| t["title"].as_str()).map(clean_line).unwrap_or_default();
-        out.push_str(&format!("{mark}{} {title} {}\n", i + 1, p.address()));
+        out.push_str(&format!("{mark}{} {} {}\n", i + 1, json!(title), p.address()));
     }
     Ok(Answer::say(out))
 }
@@ -489,6 +493,25 @@ async fn find(page: &Page, text: &str) -> Result<Answer> {
     Ok(Answer { ok: true, title: doc.title, url: doc.url, text: out, ..Answer::default() })
 }
 
+/// By its name, or because Finder does not show it.
+fn is_hidden(path: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    let unseen = {
+        use std::os::macos::fs::MetadataExt;
+        path.symlink_metadata().is_ok_and(|m| m.st_flags() & libc::UF_HIDDEN != 0)
+    };
+    #[cfg(not(target_os = "macos"))]
+    let unseen = false;
+    unseen || path.file_name().is_some_and(|n| n.as_encoded_bytes().starts_with(b"."))
+}
+
+/// A hidden folder, or one somewhere in ~/.ssh, ~/.aws and the like. Others below a hidden folder
+/// are places to work in: PROJECT/.claude/worktrees, and ~/Library, where cloud drives are.
+pub fn in_hidden(folder: &Path, home: Option<&Path>) -> bool {
+    let below_home = home.and_then(|h| folder.strip_prefix(h).ok()).and_then(|f| f.components().next());
+    is_hidden(folder) || below_home.is_some_and(|c| c.as_os_str().as_encoded_bytes().starts_with(b"."))
+}
+
 /// An agent can be talked into things by the pages it reads, so it can only upload from the
 /// folder it was started in, or one a person named, and never hidden files.
 fn may_upload(path: &Path, folders: &[PathBuf]) -> Result<String> {
@@ -496,11 +519,13 @@ fn may_upload(path: &Path, folders: &[PathBuf]) -> Result<String> {
         bail!("{} has to be a full path", path.display());
     }
     let real = path.canonicalize().map_err(|_| anyhow!("there is no file {}", path.display()))?;
-    let inside = folders.iter().filter_map(|f| real.strip_prefix(f.canonicalize().ok()?).ok()).next();
-    let Some(inside) = inside else {
-        bail!("{} is outside the folders agents may upload from; a person can add one with --files DIR", path.display())
-    };
-    if inside.components().any(|c| c.as_os_str().to_string_lossy().starts_with('.')) {
+    let depths: Vec<usize> =
+        folders.iter().filter_map(|f| Some(real.strip_prefix(f.canonicalize().ok()?).ok()?.components().count())).collect();
+    if depths.is_empty() {
+        bail!("{} is outside the folders agents may upload from; a person can add one with --files DIR", path.display());
+    }
+    // Hidden from the folder on, not above it: a person can name a hidden folder with --files.
+    if depths.iter().all(|&depth| real.ancestors().take(depth).any(is_hidden)) {
         bail!("{} is hidden, and hidden files are never uploaded", path.display());
     }
     if !real.is_file() {
@@ -529,7 +554,8 @@ async fn report(shared: &Shared, view: View) -> Result<Answer> {
     web_only(&page)?;
     let mut a = Answer { ok: true, ..Answer::default() };
     if let Some(d) = page.dialog.borrow().as_ref() {
-        a.dialog = format!("({}): {}", d.kind, d.message);
+        // Quoted and on one line, or the site could add lines that look like those of atb.
+        a.dialog = format!("({}): {}", d.kind, json!(d.message));
         a.notes = shared.news();
         return Ok(a);
     }
@@ -672,6 +698,28 @@ mod tests {
     }
 
     #[test]
+    fn a_starting_folder_that_was_not_meant_to_be_shared() {
+        let home = std::env::temp_dir().join(format!("atb-home-{}", std::process::id()));
+        for (folder, hidden) in [
+            (".ssh", true),
+            (".ssh/keys", true),
+            ("proj/.git", true),
+            ("unseen", true),
+            ("proj", false),
+            // Where Claude Code puts the working copies of a project.
+            ("proj/.claude/worktrees/topic", false),
+        ] {
+            let d = home.join(folder);
+            std::fs::create_dir_all(&d).unwrap();
+            if folder == "unseen" && cfg!(target_os = "macos") {
+                assert!(std::process::Command::new("chflags").arg("hidden").arg(&d).status().unwrap().success());
+            }
+            assert_eq!(in_hidden(&d, Some(&home)), hidden, "{folder}");
+        }
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
     fn uploads_stay_in_the_folder() {
         let base = std::env::temp_dir().join(format!("atb-up-{}", std::process::id()));
         let work = base.join("work");
@@ -682,6 +730,8 @@ mod tests {
         std::os::unix::fs::symlink(base.join("secret.txt"), work.join("link.txt")).unwrap();
         let folders = [work.clone()];
         assert!(may_upload(&work.join("report.pdf"), &folders).is_ok());
+        // Named on its own, a hidden folder may be used, also when it is inside another.
+        assert!(may_upload(&work.join(".git/config"), &[work.clone(), work.join(".git")]).is_ok());
         for (file, why) in [
             ("work/.env", "hidden"),
             ("work/.git/config", "hidden"),
@@ -695,6 +745,14 @@ mod tests {
         }
         assert!(may_upload(&work.join("report.pdf"), &[]).unwrap_err().to_string().contains("outside"));
         assert!(may_upload(Path::new("report.pdf"), &folders).unwrap_err().to_string().contains("full path"));
+        #[cfg(target_os = "macos")]
+        for unseen in [work.join("report.pdf"), work.clone()] {
+            let set = |flag: &str| std::process::Command::new("chflags").arg(flag).arg(&unseen).status().unwrap();
+            assert!(set("hidden").success());
+            let file = may_upload(&work.join("report.pdf"), std::slice::from_ref(&base)).unwrap_err().to_string();
+            assert!(file.contains("hidden"), "{}: {file}", unseen.display());
+            set("nohidden");
+        }
         std::fs::remove_dir_all(base).unwrap();
     }
 }

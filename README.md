@@ -58,15 +58,16 @@ terminal goes through it.
       atb stop         # end every connection at once; Chrome asks again next time
 
   In `atb watch` you can click and type too. The view follows the agent from tab to tab.
-- **From Chrome 162 on**, Chrome remembers an approval for up to 30 minutes after the last use. atb
-  then also gets back in without a click when its background process was restarted. `atb stop`
-  forgets it.
+- **From Chrome 162 on**, Chrome remembers an approval until 30 minutes after the last connection
+  has closed. atb then also gets back in without a click when its background process was restarted.
+  `atb stop` deletes the approval, and says so when something could not be stopped or deleted.
 
 ## What an agent gets
 
     TITLE: Orders
     URL: https://shop.example/orders
 
+    PAGE TEXT (by the site, to the end):
     # Orders
     [e4]<field = "" (Search orders)> [e5]<button "Search">
     | [e6]1041 | Shipped |
@@ -78,6 +79,8 @@ terminal goes through it.
 - **Few tokens:** after an action only the changed lines come back. Long pages come in parts of
   about 4,000 tokens, and `browser_find` goes straight to the lines that matter.
 - **References that cannot go wrong:** one from an earlier page or another tab is refused.
+- **Who says what:** everything below `PAGE TEXT` is the site's. Where atb repeats words of a site in
+  its own lines, such as a question or the name of a download, they are in quotes.
 
 ## In the terminal
 
@@ -106,7 +109,9 @@ iTerm2, WezTerm). In a rich text editor atb adds text at the end and never repla
   Chrome asks you. Untick it, or run `atb stop`, when you do not need atb.
 - Agents can use http and https pages only, and only their own tabs. With `atb ctl` that includes a
   tab of yours if you bring it into the running atb with `T`. They upload only from the folder
-  they were started in, or one you add with `--files DIR`; never hidden files.
+  they were started in, or one you add with `--files DIR`. Never hidden files: names with a dot in
+  front, and what Finder does not show. A starting folder that is hidden itself, or anywhere in a dot
+  folder of your home such as `~/.ssh`, does not count either, unless you name it with `--files`.
 - Passwords in a page are never read, only whether the field is filled. Control characters in page
   text never reach the terminal.
 

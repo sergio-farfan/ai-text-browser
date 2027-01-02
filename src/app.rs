@@ -4,9 +4,9 @@
 //  Description  : The browser a person uses in the terminal: tabs, keys, typing,
 //                 pictures and watching an agent.
 //  Author       : Sergio Farfan <sergio.farfan@gmail.com>
-//  Version      : 0.2.0
+//  Version      : 0.2.1
 //  Created      : 2026-12-27
-//  Updated      : 2026-12-27
+//  Updated      : 2027-01-01
 //  License      : MIT (see LICENSE)
 //  Repository   : https://github.com/sergio-farfan/ai-text-browser
 //  Runtime      : Rust 2024 edition, macOS, Google Chrome 144 or later
@@ -390,17 +390,18 @@ impl App {
                 }
             }
             "Browser.downloadWillBegin" => {
-                let line = format!("Downloading {}", text("suggestedFilename"));
+                // In quotes, because the site chooses the name, and it can be a whole sentence.
+                let line = format!("Downloading {}", json!(text("suggestedFilename")));
                 self.shared.note(line.clone());
                 self.say(line);
                 self.downloads.insert(text("guid"), text("suggestedFilename"));
             }
             "Browser.downloadProgress" if ev.params["state"] != "inProgress" => {
-                let Some(name) = self.downloads.remove(&text("guid")) else { return };
+                let Some(name) = self.downloads.remove(&text("guid")).map(|n| json!(n)) else { return };
                 let done = ev.params["state"] == "completed";
                 let place = match text("filePath") {
                     p if p.is_empty() => String::new(),
-                    p => format!(" to {p}"),
+                    p => format!(" to {}", json!(p)),
                 };
                 let line = if done { format!("Downloaded {name}{place}") } else { format!("Download of {name} stopped") };
                 self.shared.note(line.clone());

@@ -4,9 +4,9 @@
 //  Description  : Reads one tab and acts on it: clicks, typing, fields, frames,
 //                 pictures and history.
 //  Author       : Sergio Farfan <sergio.farfan@gmail.com>
-//  Version      : 0.2.0
+//  Version      : 0.2.1
 //  Created      : 2026-12-27
-//  Updated      : 2026-12-27
+//  Updated      : 2027-01-01
 //  License      : MIT (see LICENSE)
 //  Repository   : https://github.com/sergio-farfan/ai-text-browser
 //  Runtime      : Rust 2024 edition, macOS, Google Chrome 144 or later
@@ -624,7 +624,7 @@ impl Page {
             let whole = rows.iter().position(|r| r.0.to_lowercase() == want);
             let part = || rows.iter().position(|r| !want.is_empty() && r.0.to_lowercase().contains(&want));
             let Some(at) = whole.or_else(part) else {
-                let all: Vec<_> = rows.iter().take(200).map(|r| r.0.as_str()).collect();
+                let all: Vec<_> = rows.iter().take(200).map(|r| json!(r.0).to_string()).collect();
                 bail!("there is no option {option:?}; choose from:\n  {}", all.join("\n  "));
             };
             wanted.push(at);

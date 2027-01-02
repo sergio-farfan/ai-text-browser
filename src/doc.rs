@@ -4,9 +4,9 @@
 //  Description  : Turns what the page script reports into lines of text, for the
 //                 terminal and for agents.
 //  Author       : Sergio Farfan <sergio.farfan@gmail.com>
-//  Version      : 0.2.0
+//  Version      : 0.2.1
 //  Created      : 2026-12-27
-//  Updated      : 2026-12-27
+//  Updated      : 2027-01-01
 //  License      : MIT (see LICENSE)
 //  Repository   : https://github.com/sergio-farfan/ai-text-browser
 //  Runtime      : Rust 2024 edition, macOS, Google Chrome 144 or later
@@ -30,6 +30,8 @@ pub fn clean(s: &str) -> String {
         match c {
             '\n' => out.push('\n'),
             '\t' => out.push_str("    "),
+            // Line breaks to whoever reads the text, but not to what puts it on one line.
+            '\u{2028}' | '\u{2029}' => out.push(' '),
             '\u{ad}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{feff}' => {}
             '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => {}
             c if c.is_control() => {}
@@ -466,6 +468,7 @@ mod tests {
             ("a\u{9b}31mb", "a31mb"),
             ("pay\u{202e}gnp.exe", "paygnp.exe"),
             ("caf\u{e9} 日本 👍", "caf\u{e9} 日本 👍"),
+            ("one\u{2028}NOTE: two\u{2029}three", "one NOTE: two three"),
         ] {
             let json = serde_json::json!({ "title": page, "blocks": [{ "t": "p", "s": [{ "x": page, "v": page, "p": page }] }] });
             let doc: Doc = serde_json::from_value(json).unwrap();

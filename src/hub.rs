@@ -4,9 +4,9 @@
 //  Description  : The background process that holds the one approved connection
 //                 to Chrome and keeps the tabs of each session apart.
 //  Author       : Sergio Farfan <sergio.farfan@gmail.com>
-//  Version      : 0.2.0
+//  Version      : 0.2.1
 //  Created      : 2026-12-27
-//  Updated      : 2026-12-27
+//  Updated      : 2027-01-01
 //  License      : MIT (see LICENSE)
 //  Repository   : https://github.com/sergio-farfan/ai-text-browser
 //  Runtime      : Rust 2024 edition, macOS, Google Chrome 144 or later
@@ -18,11 +18,11 @@
 //! has its own tabs and sees no other client's; only a person, with "atb watch", looks at another's.
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
-use std::fs::{self, File, OpenOptions};
-use std::io::Write as _;
+use std::fs::{self, File, OpenOptions, TryLockError};
+use std::io::{ErrorKind, Write as _};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
@@ -42,7 +42,7 @@ use crate::doc::clean_line;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Chrome 162 gives this with an approved connection. Sent along with the next one, it saves the
-/// person another click, for as long as Chrome runs and up to 30 minutes after the last use.
+/// person another click, until Chrome quits or 30 minutes after its last connection closed.
 /// <https://github.com/chromium/chromium/commit/e79e8382b58236a86f68c2838015d38b973e51cd>, and
 /// <https://github.com/chromium/chromium/commit/ef62e9cc3> for the 30 minutes.
 const TOKEN: &str = "x-devtools-auth-token";
@@ -50,6 +50,8 @@ const TOKEN: &str = "x-devtools-auth-token";
 const LONGEST_TURN: Duration = Duration::from_secs(35);
 /// How long to wait for a turn: longer than anyone can keep it.
 pub const TURN_WAIT: u64 = 40;
+/// How long a shared connection may take to end: atb's own Chrome gets 3 s to save its profile.
+const LEAVING: Duration = Duration::from_secs(4);
 
 /// Which Chrome: the person's, one in another folder, or a profile that belongs to atb.
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -77,8 +79,13 @@ impl Spec {
     }
 
     fn file(&self, kind: &str) -> PathBuf {
-        state_dir().join(format!("hub-{}.{kind}", self.key()))
+        file(&self.key(), kind)
     }
+}
+
+/// A file of the shared connection with this name, such as "chrome" or "own-work".
+fn file(name: &str, kind: &str) -> PathBuf {
+    state_dir().join(format!("hub-{name}.{kind}"))
 }
 
 /// Who asks for a connection, as the person sees it in "atb status".
@@ -135,7 +142,7 @@ pub async fn join(spec: &Spec, who: Who, events: UnboundedSender<Event>) -> Resu
 
 /// Joins a connection that is already there.
 pub async fn join_named(name: &str, who: Who, events: UnboundedSender<Event>) -> Result<Cdp> {
-    let stream = UnixStream::connect(state_dir().join(format!("hub-{name}.sock"))).await?;
+    let stream = UnixStream::connect(file(name, "sock")).await?;
     enter(stream, who, events).await
 }
 
@@ -199,47 +206,146 @@ async fn hear(reader: &mut BufReader<UnixStream>) -> Result<Reply> {
     Ok(serde_json::from_str(&line)?)
 }
 
-/// What every shared connection answered, by name, such as "chrome" or "own-work", and the names of
-/// those that did not.
+/// The names of the shared connections that left a file of one of these kinds.
+fn names(kinds: &[&str]) -> Result<BTreeSet<String>> {
+    let dir = state_dir();
+    let cannot = || format!("cannot read {}", dir.display());
+    let files = match fs::read_dir(&dir) {
+        // Nobody has used atb yet.
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(BTreeSet::new()),
+        files => files.with_context(cannot)?,
+    };
+    let mut names = BTreeSet::new();
+    for f in files {
+        let file = f.with_context(cannot)?.file_name().to_string_lossy().into_owned();
+        if let Some((name, kind)) = file.strip_prefix("hub-").and_then(|n| n.rsplit_once('.'))
+            && kinds.contains(&kind)
+        {
+            names.insert(name.to_string());
+        }
+    }
+    Ok(names)
+}
+
+/// Asks one shared connection. `None` when nobody is there: after a crash the socket stays behind.
+async fn ask(name: &str, hello: &Hello) -> Result<Option<Reply>> {
+    let asked = async {
+        let mut stream = match UnixStream::connect(file(name, "sock")).await {
+            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) => return Ok(None),
+            stream => stream?,
+        };
+        say(&mut stream, hello).await?;
+        hear(&mut BufReader::new(stream)).await.map(Some)
+    };
+    tokio::time::timeout(Duration::from_secs(6), asked).await.map_err(|_| anyhow!("it does not answer"))?
+}
+
+/// What every shared connection answered, by name, and the names of those that did not.
 #[derive(Default)]
 pub struct Everyone {
     pub replies: BTreeMap<String, Reply>,
     pub silent: Vec<String>,
 }
 
-async fn ask_all(hello: Hello) -> Everyone {
+pub async fn status() -> Result<Everyone> {
     let mut all = Everyone::default();
-    for f in fs::read_dir(state_dir()).into_iter().flatten().flatten() {
-        let file = f.file_name().to_string_lossy().into_owned();
-        let Some(name) = file.strip_prefix("hub-").and_then(|n| n.strip_suffix(".sock")) else { continue };
-        let Ok(mut stream) = UnixStream::connect(f.path()).await else { continue };
-        let asked = async {
-            say(&mut stream, &hello).await?;
-            hear(&mut BufReader::new(stream)).await
-        };
-        // One that is just leaving, or stuck, must not keep the others from being asked.
-        match tokio::time::timeout(Duration::from_secs(6), asked).await {
-            Ok(Ok(r)) => drop(all.replies.insert(name.to_string(), r)),
-            _ => all.silent.push(name.to_string()),
+    for name in names(&["sock"])? {
+        match ask(&name, &Hello::Status).await {
+            Ok(Some(r)) => drop(all.replies.insert(name, r)),
+            Ok(None) => {}
+            Err(_) => all.silent.push(name),
         }
     }
-    all
+    Ok(all)
 }
 
-pub async fn status() -> Everyone {
-    ask_all(Hello::Status).await
+#[derive(Default)]
+pub struct Stopped {
+    /// A shared connection was there, and is gone.
+    pub ended: bool,
+    /// An approval was deleted.
+    pub forgotten: bool,
+    /// What may still be connected or remembered, by name, and why.
+    pub failed: Vec<(String, anyhow::Error)>,
 }
 
-pub async fn stop() -> Everyone {
-    let all = ask_all(Hello::Stop).await;
-    // With the approval forgotten too, the next connection asks the person again.
-    for f in fs::read_dir(state_dir()).into_iter().flatten().flatten() {
-        let name = f.file_name().to_string_lossy().into_owned();
-        if name.starts_with("hub-") && name.ends_with(".token") {
-            let _ = fs::remove_file(f.path());
+pub async fn stop() -> Result<Stopped> {
+    let names = names(&["sock", "token", "lock"])?;
+    // All at once: while a stuck one is waited for, the approvals of the others are gone already.
+    let ends = futures_util::future::join_all(names.iter().map(|name| end(name))).await;
+    let mut all = Stopped::default();
+    for (name, end) in names.into_iter().zip(ends) {
+        match end {
+            Ok((ended, forgotten)) => {
+                all.ended |= ended;
+                all.forgotten |= forgotten;
+            }
+            Err(e) => all.failed.push((name, e)),
         }
     }
-    all
+    Ok(all)
+}
+
+/// Deletes an approval; false when there is none.
+fn forget(name: &str) -> Result<bool> {
+    let token = file(name, "token");
+    match fs::remove_file(&token) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(anyhow!("cannot delete {}: {e}", token.display())),
+    }
+}
+
+/// Ends one shared connection and deletes its approval; tells whether each was there. To have its
+/// lock is the proof that it is gone.
+async fn end(name: &str) -> Result<(bool, bool)> {
+    let mut forgotten = false;
+    let mut there = false;
+    let mut trouble = None;
+    let mut lock = None;
+    // Twice, because a session may have started it again before the lock was free.
+    for _ in 0..2 {
+        drop(lock.take());
+        // Before it ends: a session that comes back in that moment must not find the approval.
+        forgotten |= forget(name).unwrap_or(false);
+        let answer = ask(name, &Hello::Stop).await;
+        there |= matches!(answer, Ok(Some(_)));
+        lock = take_lock(&file(name, "lock")).await?;
+        match (answer, &lock) {
+            (Ok(_), Some(_)) => {
+                trouble = None;
+                break;
+            }
+            (Ok(_), None) => trouble = Some(anyhow!("it is still running")),
+            // It hung up. Asking again shows whether that was because it left.
+            (Err(e), Some(_)) => trouble = Some(e),
+            (Err(e), None) => {
+                trouble = Some(e);
+                break;
+            }
+        }
+    }
+    // Once more, because the person may have clicked Allow while it was ending.
+    match (trouble, forget(name)) {
+        (None, more) => Ok((there, more? || forgotten)),
+        (Some(e), Ok(_)) => Err(e),
+        (Some(e), Err(f)) => Err(anyhow!("{e:#}; {f:#}")),
+    }
+}
+
+/// `None` when the shared connection keeps it for longer than it needs to end.
+async fn take_lock(path: &Path) -> Result<Option<File>> {
+    let cannot = || format!("cannot lock {}", path.display());
+    let lock = File::create(path).with_context(cannot)?;
+    let end = Instant::now() + LEAVING;
+    loop {
+        match lock.try_lock() {
+            Ok(()) => return Ok(Some(lock)),
+            Err(TryLockError::WouldBlock) if Instant::now() > end => return Ok(None),
+            Err(TryLockError::WouldBlock) => tokio::time::sleep(Duration::from_millis(20)).await,
+            Err(TryLockError::Error(e)) => return Err(e).with_context(cannot),
+        }
+    }
 }
 
 // ---- The shared connection

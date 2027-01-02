@@ -4,9 +4,9 @@
 //  Description  : The browser_* tools for Claude Code, Codex and other MCP
 //                 clients.
 //  Author       : Sergio Farfan <sergio.farfan@gmail.com>
-//  Version      : 0.2.0
+//  Version      : 0.2.1
 //  Created      : 2026-12-27
-//  Updated      : 2026-12-27
+//  Updated      : 2027-01-01
 //  License      : MIT (see LICENSE)
 //  Repository   : https://github.com/sergio-farfan/ai-text-browser
 //  Runtime      : Rust 2024 edition, macOS, Google Chrome 144 or later
@@ -56,6 +56,8 @@ fn tool(name: &'static str, title: &str, about: &'static str, effect: Effect, pr
     let hints = ToolAnnotations::with_title(title)
         .read_only(matches!(effect, Effect::Reads))
         .destructive(matches!(effect, Effect::Acts))
+        // Of the others none is sure: a click can buy twice, and a reload can send a form again.
+        .idempotent(matches!(effect, Effect::Reads))
         .open_world(true);
     Tool::new(name, about, Arc::new(schema)).with_title(title).with_annotations(hints)
 }
@@ -182,7 +184,7 @@ fn tools() -> Vec<Tool> {
         tool(
             "browser_file_upload",
             "Upload files",
-            "Give the page the files it asked for, after its upload button was clicked. Only files in the working folder.",
+            "Give the page the files it asked for, after its upload button was clicked. Only from the folder atb was started in (not the home folder or one in a hidden folder there) and those a person added with --files. No hidden files.",
             Acts,
             json!({ "paths": { "type": "array", "items": { "type": "string" }, "description": "Absolute paths" } }),
             &["paths"],

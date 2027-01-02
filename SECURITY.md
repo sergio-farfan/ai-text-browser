@@ -13,8 +13,9 @@ Fixes go into the latest version only. This is a one-person project, so there is
 
 - A web page that makes atb do more than the agent asked for, or sends control characters to the terminal.
 - A session that reaches another session's tabs through the `browser_*` tools.
-- A `browser_*` tool that opens a local file, uploads a file outside the allowed folders, or reads a
-  password field.
+- A `browser_*` tool that opens a local file, uploads a file outside the allowed folders or a hidden
+  one, or reads a password field.
+- Text of a web page that an agent gets as if atb had written it.
 - Another user of the same Mac who gets into the shared connection.
 
 ## What does not
